@@ -157,6 +157,7 @@ android {
     }
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("bridgeAssets"))
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("processorAssets"))
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("audioAssets"))
 
     packaging {
         resources.excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")
@@ -247,7 +248,14 @@ val copyProcessorsJar by tasks.registering(Copy::class) {
     rename { "millida-processors.jar" }
 }
 
-tasks.named("preBuild") { dependsOn(copyBridgeJar, copyProcessorsJar) }
+/** The phone's microphone and speaker for javax.sound, which the voice chat of the Millida mod opens. */
+val copyAudioJar by tasks.registering(Copy::class) {
+    from(project(":audio").tasks.named("jar"))
+    into(layout.buildDirectory.dir("audioAssets"))
+    rename { "millida-audio.jar" }
+}
+
+tasks.named("preBuild") { dependsOn(copyBridgeJar, copyProcessorsJar, copyAudioJar) }
 
 // The generated folder is handed to the build through AGP itself, so every
 // task that reads assets knows it has to wait for the copy.

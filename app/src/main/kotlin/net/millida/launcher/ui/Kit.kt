@@ -73,9 +73,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -493,10 +495,108 @@ fun MField(
     maxLines: Int = if (singleLine) 1 else 6,
     autoCorrectEnabled: Boolean? = null,
 ) {
+    FieldFrame(
+        empty = value.isEmpty(),
+        placeholder = placeholder,
+        modifier = modifier,
+        leadingIcon = leadingIcon,
+        onClear = if (clearable) ({ onValueChange("") }) else null,
+        enabled = enabled,
+    ) { fieldModifier, textStyle, interaction, decorationBox ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = fieldModifier.then(if (focusRequester == null) Modifier else Modifier.focusRequester(focusRequester)),
+            enabled = enabled,
+            textStyle = textStyle,
+            keyboardOptions = fieldKeyboard(autoCorrectEnabled, keyboardType, imeAction),
+            keyboardActions = fieldActions(onImeAction),
+            singleLine = singleLine,
+            maxLines = maxLines,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(millida.accent),
+            decorationBox = decorationBox,
+        )
+    }
+}
+
+/**
+ * The same field over a [TextFieldValue], for a caller that owns the cursor.
+ * [empty] says when the placeholder shows, since the text may hold something
+ * invisible.
+ */
+@Composable
+fun MField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    empty: Boolean = value.text.isEmpty(),
+    imeAction: ImeAction = ImeAction.Done,
+    onImeAction: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
+    autoCorrectEnabled: Boolean? = null,
+) {
+    FieldFrame(
+        empty = empty,
+        placeholder = placeholder,
+        modifier = modifier,
+        leadingIcon = null,
+        onClear = null,
+        enabled = true,
+    ) { fieldModifier, textStyle, interaction, decorationBox ->
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = fieldModifier.then(if (focusRequester == null) Modifier else Modifier.focusRequester(focusRequester)),
+            textStyle = textStyle,
+            keyboardOptions = fieldKeyboard(autoCorrectEnabled, KeyboardType.Text, imeAction),
+            keyboardActions = fieldActions(onImeAction),
+            singleLine = true,
+            maxLines = 1,
+            interactionSource = interaction,
+            cursorBrush = SolidColor(millida.accent),
+            decorationBox = decorationBox,
+        )
+    }
+}
+
+private fun fieldKeyboard(autoCorrectEnabled: Boolean?, keyboardType: KeyboardType, imeAction: ImeAction) = KeyboardOptions(
+    autoCorrectEnabled = autoCorrectEnabled,
+    keyboardType = keyboardType,
+    imeAction = imeAction,
+)
+
+private fun fieldActions(onImeAction: (() -> Unit)?): KeyboardActions = if (onImeAction == null) {
+    KeyboardActions.Default
+} else {
+    KeyboardActions(
+        onDone = { onImeAction() },
+        onSearch = { onImeAction() },
+        onGo = { onImeAction() },
+        onSend = { onImeAction() },
+    )
+}
+
+@Composable
+private fun FieldFrame(
+    empty: Boolean,
+    placeholder: String,
+    modifier: Modifier,
+    leadingIcon: MillidaIcon?,
+    onClear: (() -> Unit)?,
+    enabled: Boolean,
+    field: @Composable (
+        fieldModifier: Modifier,
+        textStyle: TextStyle,
+        interaction: MutableInteractionSource,
+        decorationBox: @Composable (inner: @Composable () -> Unit) -> Unit,
+    ) -> Unit,
+) {
     val colors = millida
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val showClear = clearable && enabled && value.isNotEmpty()
+    val showClear = onClear != null && enabled && !empty
     val textStyle = MillidaType.body.copy(fontSize = 15.sp, lineHeight = 21.sp, color = colors.fg)
     Row(
         modifier
@@ -511,50 +611,27 @@ fun MField(
             MIcon(leadingIcon, size = 18.dp, color = colors.fgSubtle)
             Spacer(Modifier.width(10.dp))
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = Modifier
+        field(
+            Modifier
                 .weight(1f)
-                .padding(vertical = 12.dp)
-                .then(if (focusRequester == null) Modifier else Modifier.focusRequester(focusRequester)),
-            enabled = enabled,
-            textStyle = textStyle,
-            keyboardOptions = KeyboardOptions(
-                autoCorrectEnabled = autoCorrectEnabled,
-                keyboardType = keyboardType,
-                imeAction = imeAction,
-            ),
-            keyboardActions = if (onImeAction == null) {
-                KeyboardActions.Default
-            } else {
-                KeyboardActions(
-                    onDone = { onImeAction() },
-                    onSearch = { onImeAction() },
-                    onGo = { onImeAction() },
-                    onSend = { onImeAction() },
-                )
-            },
-            singleLine = singleLine,
-            maxLines = maxLines,
-            interactionSource = interaction,
-            cursorBrush = SolidColor(colors.accent),
-            decorationBox = { inner ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) {
-                        Text(
-                            placeholder,
-                            style = textStyle,
-                            color = colors.fgFaint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    inner()
+                .padding(vertical = 12.dp),
+            textStyle,
+            interaction,
+        ) { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (empty) {
+                    Text(
+                        placeholder,
+                        style = textStyle,
+                        color = colors.fgFaint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            },
-        )
-        if (showClear) {
+                inner()
+            }
+        }
+        if (showClear && onClear != null) {
             val clearInteraction = remember { MutableInteractionSource() }
             val clearPressed by rememberPressed(clearInteraction, UiSoundEvent.Click)
             val clearPress = rememberPressProgress(clearPressed)
@@ -566,7 +643,7 @@ fun MField(
                         indication = null,
                         onClickLabel = tr("Очистить"),
                         role = Role.Button,
-                    ) { onValueChange("") },
+                    ) { onClear() },
                 contentAlignment = Alignment.Center,
             ) {
                 MIcon(MIcons.close, size = 14.dp, color = colors.fgSubtle, modifier = Modifier.pressShift(clearPress, 1.dp))

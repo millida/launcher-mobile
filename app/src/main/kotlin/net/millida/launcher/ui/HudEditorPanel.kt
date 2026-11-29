@@ -800,6 +800,7 @@ private val addable: List<Pair<String, () -> HudControl>> get() = listOf(
     tr("Меню Millida") to {
         key("mod-menu", trKey("Меню Millida"), HudKeys.RIGHT_SHIFT, visibility = HudVisibility.ALWAYS).copy(width = 120f)
     },
+    tr("Правый Shift") to { key("rshift", "RShift", HudKeys.RIGHT_SHIFT) },
     tr("Интерфейс F1") to { key("hide", "F1", HudKeys.F1) },
     tr("Скриншот F2") to { key("screenshot", "F2", HudKeys.F2) },
     tr("Вид F5") to { key("camera", "F5", HudKeys.F5) },

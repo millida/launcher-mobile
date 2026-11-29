@@ -922,9 +922,9 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
             profile.memoryMb > 0 -> profile.memoryMb
             else -> plan.heapMb
         }
-        // A heap of a one-off request is the player's own word; a build's or a saved one is held to the phone's share.
-        val asked = if (request.heapMb > 0) wanted else MemoryTuning.fitSmallPhone(wanted, container.deviceMemory().totalMb)
-        if (asked < wanted) GameSession.note(sessionLog, "телефон с малой памятью: куча $asked МБ вместо $wanted МБ, чтобы систему не пришлось закрывать игру")
+        // The launcher screen resolves the build's and the saved setting into request.heapMb, so it is held to the phone's share too.
+        val asked = MemoryTuning.fitSmallPhone(wanted, container.deviceMemory().totalMb)
+        if (asked < wanted) GameSession.note(sessionLog, "куча $asked МБ вместо $wanted МБ: больше доли памяти телефона система закрывает игру")
         val heap = MemoryTuning.fitAddressSpace(asked, narrow = !Process.is64Bit())
         if (heap < asked) GameSession.note(sessionLog, "система 32-битная: куча $heap МБ вместо $asked МБ, больше не поместится в адреса процесса")
 
@@ -1155,6 +1155,8 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         sdl: InstalledSdl?,
     ) {
         val bridgeJars = if (sdl != null) emptyList() else runtime.bridgeClasspath.filterNot { it.name.startsWith("millida-glfw") }
+        // The voice chat of the Millida mod finds the phone's microphone and speaker through this jar, on both window layers.
+        val audioJars = listOfNotNull(appJar(AUDIO_ASSET))
         val layer = PackRuntime(getApplication(), runtime, sessionLog, sdl)
         pack = layer
 
@@ -1172,7 +1174,7 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         gameStarted(profileId, presence)
         syncWindowSize()
         val code = onDedicatedThread {
-            layer.start(spec, heap, surface.width, surface.height, bridgeJars)
+            layer.start(spec, heap, surface.width, surface.height, bridgeJars, audioJars)
         }
         finish(code == 0, tr("Код выхода {code}", code), "exit_$code")
     }
@@ -1456,25 +1458,30 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         }
 
     private fun withAppBridge(runtime: InstalledRuntime): InstalledRuntime {
-        val target = File(File(container.layout.runtimes, "bridge-app"), BRIDGE_ASSET)
+        val audio = listOfNotNull(appJar(AUDIO_ASSET))
+        val copied = appJar(BRIDGE_ASSET) ?: return runtime.copy(bridgeClasspath = runtime.bridgeClasspath + audio)
+        val rest = runtime.bridgeClasspath.filterNot { it.name.startsWith("millida-glfw") }
+        return runtime.copy(bridgeClasspath = listOf(copied) + rest + audio)
+    }
+
+    /** A jar that travels inside the application, copied out for the Java machine; null when the copy failed. */
+    private fun appJar(asset: String): File? {
+        val target = File(File(container.layout.runtimes, "bridge-app"), asset)
         val application = getApplication<Application>()
         val copied = runCatching {
-            application.assets.open(BRIDGE_ASSET).use { source ->
+            application.assets.open(asset).use { source ->
                 target.parentFile?.mkdirs()
-                val temporary = File(target.parentFile, "$BRIDGE_ASSET.new")
+                val temporary = File(target.parentFile, "$asset.new")
                 temporary.outputStream().use { out -> source.copyTo(out) }
                 // A rename replaces the old jar in one step, so a failure keeps the previous copy whole.
                 if (!temporary.renameTo(target)) {
                     temporary.delete()
-                    throw IOException(tr("оконный мост не обновился"))
+                    throw IOException("$asset: the new copy did not replace the old one")
                 }
             }
             target
-        }.getOrNull()
-        if (copied == null || !target.isFile) return runtime
-
-        val rest = runtime.bridgeClasspath.filterNot { it.name.startsWith("millida-glfw") }
-        return runtime.copy(bridgeClasspath = listOf(target) + rest)
+        }.onFailure { GameSession.note(sessionLog, "$asset не скопирован: ${it.message}") }.getOrNull()
+        return copied?.takeIf { it.isFile }
     }
 
     override fun onCleared() {
@@ -1498,6 +1505,7 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
     private companion object {
         const val TAG = "millida-game"
         const val BRIDGE_ASSET = "millida-glfw.jar"
+        const val AUDIO_ASSET = "millida-audio.jar"
         const val CLOSE_GRACE_MS = 12_000L
         const val FORCED_NOTICE_MS = 1_800L
         const val SHARED_LOG_LINES = 5_000

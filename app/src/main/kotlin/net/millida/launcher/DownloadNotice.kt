@@ -30,7 +30,7 @@ class DownloadNotice(private val context: Context) {
     fun show(title: String, note: String, progress: Float) {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
-        prepareChannel()
+        prepareChannel(context)
         val percent = (progress.coerceIn(0f, 1f) * 100).roundToInt()
         val determinate = progress > 0f
         val parts = listOfNotNull(
@@ -79,17 +79,17 @@ class DownloadNotice(private val context: Context) {
         return if (megabytes) tr("{speed} МБ/с", value) else tr("{speed} КБ/с", value)
     }
 
-    private fun prepareChannel() {
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, tr("Загрузки"), NotificationManager.IMPORTANCE_LOW).also { it.setShowBadge(false) },
-        )
-    }
-
     companion object {
-        private const val CHANNEL_ID = "millida-downloads"
-        private const val NOTIFICATION_ID = 4511
+        internal const val CHANNEL_ID = "millida-downloads"
+        internal const val NOTIFICATION_ID = 4511
         private const val PROGRESS_MAX = 100
         private const val MIN_SHOWN_BYTES_PER_SECOND = 1024.0
+
+        internal fun prepareChannel(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, tr("Загрузки"), NotificationManager.IMPORTANCE_LOW).also { it.setShowBadge(false) },
+            )
+        }
     }
 }

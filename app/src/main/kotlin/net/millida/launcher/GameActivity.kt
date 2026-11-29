@@ -1,8 +1,10 @@
 package net.millida.launcher
 
+import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
@@ -11,11 +13,13 @@ import android.os.Process
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import net.millida.launcher.core.game.DisplayModeInfo
 import net.millida.launcher.core.game.DisplayModes
@@ -39,6 +43,9 @@ class GameActivity : ComponentActivity() {
 
     /** "Play again" keeps the Bedrock translator: the next game connects through it too. */
     private var relaunching = false
+
+    /** The answer changes nothing here: the voice chat opens the microphone later and finds it allowed or not. */
+    private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,7 +93,24 @@ class GameActivity : ComponentActivity() {
             }
         }
 
-        if (result == null) model.start(request) else model.showResult(request, result)
+        if (result == null) {
+            model.start(request)
+            askMicOnce(prefs)
+        } else {
+            model.showResult(request, result)
+        }
+    }
+
+    /**
+     * The voice chat of the Millida mod records through OpenAL inside the game, and Android lets
+     * it only with RECORD_AUDIO. Until now only a call asked for it, so a player who never called
+     * a friend had «Mic unavailable» in the game. Asked once, while the game loads.
+     */
+    private fun askMicOnce(prefs: Prefs) {
+        if (prefs.gameMicAsked) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return
+        prefs.gameMicAsked = true
+        askMic.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     @Suppress("DEPRECATION")

@@ -18,6 +18,11 @@ import net.millida.launcher.ui.isKnownAccent
 class Prefs(private val context: Context) {
     private val store = context.getSharedPreferences("millida-settings", Context.MODE_PRIVATE)
 
+    /** A prepared game waiting for the player to come back to the launcher; outlives the process. */
+    var heldStart: HeldStart?
+        get() = HeldStart.decode(store.getString(KEY_HELD_START, null))
+        set(value) = store.edit().apply { if (value == null) remove(KEY_HELD_START) else putString(KEY_HELD_START, value.encode()) }.apply()
+
     var rendererId: String
         get() = store.getString(KEY_RENDERER, "").orEmpty()
         set(value) = store.edit().putString(KEY_RENDERER, value).apply()
@@ -358,6 +363,11 @@ class Prefs(private val context: Context) {
         get() = store.getBoolean(KEY_UNDER_CUTOUT, false)
         set(value) = store.edit().putBoolean(KEY_UNDER_CUTOUT, value).apply()
 
+    /** The game asked once for the microphone its voice chat records with; the phone remembers the answer itself. */
+    var gameMicAsked: Boolean
+        get() = store.getBoolean(KEY_GAME_MIC_ASKED, false)
+        set(value) = store.edit().putBoolean(KEY_GAME_MIC_ASKED, value).apply()
+
     /** When the player agreed to the processing of personal data, in milliseconds; zero until then. */
     var personalDataConsentAt: Long
         get() = store.getLong(KEY_PD_CONSENT, 0L)
@@ -379,6 +389,7 @@ class Prefs(private val context: Context) {
 
         private const val KEY_TOUCH_ACCELERATION = "game-touch-acceleration"
         private const val KEY_UNDER_CUTOUT = "game-under-cutout"
+        private const val KEY_GAME_MIC_ASKED = "game-mic-asked"
         private const val KEY_CHAT_EMOJI_RECENT = "chat-emoji-recent"
         private const val KEY_TOUCH_WITH_KEYBOARD = "touch-controls-with-keyboard"
         private const val KEY_RENDERER = "renderer"
@@ -443,6 +454,7 @@ class Prefs(private val context: Context) {
         private const val KEY_AUTO_JUMP = "auto-jump"
         private const val KEY_PHONE_BLOCKED = "phone-blocked-packs"
         private const val KEY_PHONE_STATS = "phone-pack-stats"
+        private const val KEY_HELD_START = "held-start"
         private const val KEY_PHONE_BLOCKED_AT = "phone-blocked-packs-at"
         private const val KEY_CRASH_REPORTS = "crash-reports"
         private const val KEY_FRIENDS_OVERLAY = "friends-overlay"

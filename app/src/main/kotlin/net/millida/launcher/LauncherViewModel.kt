@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -470,6 +471,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val friendsSeq = AtomicLong()
     private val bedrockSeq = AtomicLong()
     private val appResumed = MutableStateFlow(false)
+    private val heldStart = MutableStateFlow(prefs.heldStart)
+    private val gameReadyNotice = GameReadyNotice(application)
+    private val joinNames = ConcurrentHashMap<String, String>()
 
     val catalogModel = CatalogModel(
         container,
@@ -598,8 +602,44 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** The other half of [holdStart]: the start goes on by itself once the launcher is on screen again. */
+    private fun watchHeldStart() = viewModelScope.launch {
+        combine(appResumed, heldStart, state.map { it.profilesLoaded }) { resumed, held, loaded -> held.takeIf { resumed && loaded } }
+            .distinctUntilChanged()
+            .collect { held ->
+                if (held == null) return@collect
+                playJob?.join()
+                if (!appResumed.value || heldStart.value != held) return@collect
+                dropHeldStart()
+                val profile = state.value.profiles.firstOrNull { it.id == held.profileId }
+                if (profile == null || !held.due(System.currentTimeMillis())) return@collect
+                play(
+                    profile,
+                    held.serverAddress,
+                    memoryConfirmed = true,
+                    modAnswered = true,
+                    modsChecked = true,
+                    networkChecked = true,
+                )
+            }
+    }
+
+    private fun holdStart(profile: Profile, serverAddress: String) {
+        val held = HeldStart(profile.id, serverAddress, joinNames[serverAddress].orEmpty(), System.currentTimeMillis())
+        prefs.heldStart = held
+        heldStart.value = held
+        gameReadyNotice.show(profile.name, held)
+    }
+
+    private fun dropHeldStart() {
+        prefs.heldStart = null
+        heldStart.value = null
+        gameReadyNotice.clear()
+    }
+
     init {
         watchDownloads()
+        watchHeldStart()
         refreshPhoneBlocked()
         state.update {
             it.copy(
@@ -1833,6 +1873,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun joinServer(profile: Profile, address: String, name: String) {
         lobby.dismissJoin()
         state.update { it.copy(activeProfileId = profile.id) }
+        joinNames[address] = name
         play(profile, address)
     }
 
@@ -3553,6 +3594,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             notice(tr("Игра уже готовится"), isError = true)
             return
         }
+        if (heldStart.value != null) dropHeldStart()
         val session = state.value.account
         if (session == null) {
             state.update { it.copy(loginGate = true) }
@@ -3652,6 +3694,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         wifiWait?.let { stopWaitingForWifi() }
 
+        val keepAlive = keepAliveWhilePreparing()
         playJob = viewModelScope.launch {
             runTask(tr("Готовим игру")) {
                 var launchStage = "prepare"
@@ -3736,6 +3779,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     // Everything the game needs is prepared here; the arguments are
                     // assembled on the other side, in that process.
                     launchStage = "start"
+                    if (!appResumed.value) {
+                        holdStart(build, serverAddress)
+                        return@runTask
+                    }
                     val size = screenSize()
                     val intent = GameActivity.intent(
                         context = getApplication(),
@@ -3762,6 +3809,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val started = playJob
         started?.invokeOnCompletion {
             if (playJob === started) state.update { it.copy(preparingGame = false) }
+            keepAlive.cancel()
+        }
+    }
+
+    /** A build that is already in place starts before the delay runs out and never raises the service. */
+    private fun keepAliveWhilePreparing(): Job = viewModelScope.launch {
+        delay(DOWNLOAD_NOTICE_DELAY_MS)
+        val app = getApplication<Application>()
+        GameInstallService.start(app)
+        try {
+            awaitCancellation()
+        } finally {
+            GameInstallService.stop(app)
         }
     }
 

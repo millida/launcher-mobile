@@ -60,8 +60,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +89,7 @@ import net.millida.launcher.core.hud.HudHistory
 import net.millida.launcher.core.hud.HudLayout
 import net.millida.launcher.core.hud.HudProfiles
 import net.millida.launcher.core.i18n.tr
+import net.millida.launcher.core.input.TypingRelay
 import net.millida.launcher.core.runtime.BootWatch
 import net.millida.launcher.runtime.DesktopInput
 import net.millida.launcher.runtime.GameSurfaceView
@@ -151,6 +154,7 @@ fun GameHostScreen(
     var sized by remember { mutableStateOf(false) }
     var typing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
+    var bar by remember { mutableStateOf(emptyBar()) }
     val typingFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val playing = state.running && !state.booting
@@ -262,6 +266,7 @@ fun GameHostScreen(
     fun submitTyping() {
         tapKey(GlfwKeys.ENTER)
         draft = ""
+        bar = emptyBar()
         typing = false
     }
 
@@ -457,20 +462,27 @@ fun GameHostScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MField(
-                    value = draft,
+                    value = bar,
                     onValueChange = { next ->
-                        val common = draft.commonPrefixWith(next).length
-                        repeat(draft.codePointCount(common, draft.length)) { tapKey(GlfwKeys.BACKSPACE) }
-                        val added = next.substring(common)
+                        val step = TypingRelay.step(draft, next.text)
+                        repeat(step.backspaces) { tapKey(GlfwKeys.BACKSPACE) }
                         var index = 0
-                        while (index < added.length) {
-                            val codePoint = Character.codePointAt(added, index)
+                        while (index < step.typed.length) {
+                            val codePoint = Character.codePointAt(step.typed, index)
                             sink.char(codePoint)
                             index += Character.charCount(codePoint)
                         }
-                        draft = next
+                        draft = step.draft
+                        val shown = TypingRelay.shown(step.draft)
+                        // The cursor never goes in front of the anchor, or Backspace would have nothing to delete.
+                        bar = if (next.text == shown) {
+                            next.copy(selection = TextRange(next.selection.start.coerceAtLeast(1), next.selection.end.coerceAtLeast(1)))
+                        } else {
+                            TextFieldValue(shown, TextRange(shown.length))
+                        }
                     },
                     placeholder = tr("Текст для игры"),
+                    empty = draft.isEmpty(),
                     modifier = Modifier.weight(1f),
                     imeAction = ImeAction.Send,
                     onImeAction = ::submitTyping,
@@ -490,6 +502,7 @@ fun GameHostScreen(
                     MIcons.close,
                     onClick = {
                         draft = ""
+                        bar = emptyBar()
                         typing = false
                     },
                     label = tr("Закрыть"),
@@ -1153,3 +1166,6 @@ internal fun TouchControlsSwitch() {
         on = next
     }
 }
+
+/** The text bar starts with the anchor alone and the cursor after it, see [TypingRelay]. */
+private fun emptyBar(): TextFieldValue = TextFieldValue(TypingRelay.ANCHOR, TextRange(TypingRelay.ANCHOR.length))

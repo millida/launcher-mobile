@@ -1,6 +1,7 @@
 package net.millida.launcher
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Process
 import android.system.Os
 import android.view.Surface
@@ -20,6 +21,7 @@ import net.millida.launcher.core.runtime.MobileGluesSetup
 import net.millida.launcher.core.runtime.RendererCatalog
 import net.millida.launcher.core.runtime.RendererKind
 import net.millida.launcher.core.runtime.RendererVariable
+import net.millida.launcher.core.runtime.ResolvConf
 import net.millida.launcher.core.runtime.SdlGraphics
 import net.millida.launcher.core.runtime.SdlLaunch
 import net.millida.launcher.core.runtime.TurnipDriver
@@ -170,6 +172,7 @@ class PackRuntime(
         windowWidth: Int,
         windowHeight: Int,
         bridgeJars: List<File>,
+        audioJars: List<File> = emptyList(),
     ): Int {
         if (jvmStarted.get()) throw IOException(SECOND_START)
         // Without the queue the window layer keeps only the current state of the
@@ -180,7 +183,7 @@ class PackRuntime(
             .onFailure { note("выход из игры не перехвачен: ${it.message}") }
         ZLBridge.chdir(spec.gameDir.absolutePath)
 
-        val argv = arguments(spec, heapMb, windowWidth, windowHeight, bridgeJars)
+        val argv = arguments(spec, heapMb, windowWidth, windowHeight, bridgeJars, audioJars)
         note("запуск виртуальной машины, аргументов ${argv.size}")
         LoggerBridge.appendTitle("JVM Args")
         argv.forEach { LoggerBridge.append(MillidaModToken.redact(it)) }
@@ -461,12 +464,28 @@ class PackRuntime(
         }
     }
 
+    private fun resolvConf(): File? {
+        val system = runCatching {
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            connectivity?.getLinkProperties(connectivity.activeNetwork)?.dnsServers
+                ?.mapNotNull { it.hostAddress }
+                .orEmpty()
+        }.getOrElse {
+            note("DNS телефона не прочитались, для SRV берём публичные: ${it.message}")
+            emptyList()
+        }
+        return runCatching { ResolvConf.write(File(context.filesDir, "net"), system) }
+            .onFailure { note("resolv.conf не записан, домены с SRV-записью не откроются: ${it.message}") }
+            .getOrNull()
+    }
+
     private fun arguments(
         spec: LaunchSpec,
         heapMb: Int,
         windowWidth: Int,
         windowHeight: Int,
         bridgeJars: List<File>,
+        audioJars: List<File>,
     ): Array<String> {
         val cache = File(context.cacheDir, "runtime").apply { mkdirs() }
         val out = ArrayList<String>()
@@ -496,6 +515,7 @@ class PackRuntime(
         out += "-Dglfwstub.windowHeight=$windowHeight"
         out += "-Dglfwstub.initEgl=false"
         out += "-Dlog4j2.formatMsgNoLookups=true"
+        resolvConf()?.let { out += ResolvConf.argument(it) }
         out += "-Djdk.lang.Process.launchMechanism=FORK"
         // Netty's epoll and io_uring transports ship glibc builds that bionic cannot load
         // ("libdl.so.2 not found"); the game takes them because os.name says Linux and dies
@@ -551,7 +571,8 @@ class PackRuntime(
         // The window layer of the pack must come before the game libraries:
         // its classes replace the desktop ones the game expects to find.
         out += "-cp"
-        val classpath = sdl?.let { SdlLaunch.classpath(it, spec.classpath) } ?: (bridgeJars + spec.classpath)
+        // The audio lines go last: they add javax.sound devices and replace nothing the game has.
+        val classpath = (sdl?.let { SdlLaunch.classpath(it, spec.classpath) } ?: (bridgeJars + spec.classpath)) + audioJars
         out += classpath.joinToString(":") { it.absolutePath }
         out += spec.mainClass
         out += spec.gameArgs

@@ -82,12 +82,13 @@ object MemoryTuning {
     // phone killed 2.1% of starts, at under 30% 0.7-1.3%; a pack asking 4096 MB on 5.5 GB
     // phones crashed 36% of starts. So a heap a build or a saved setting asks for stops at this
     // share of the phone; the driver, the renderer and the JVM live outside the heap.
-    const val SMALL_PHONE_MAX_MB = 6144
+    // A bigger phone is held to the same share: a saved 6400 MB on an 8 GB phone left
+    // the system nothing, and Android killed the game.
     private const val SMALL_PHONE_HEAP_PERCENT = 40
     private const val SMALL_PHONE_HEAP_FLOOR_MB = 1024
 
     fun fitSmallPhone(heapMb: Int, totalMb: Int): Int {
-        if (totalMb <= 0 || totalMb > SMALL_PHONE_MAX_MB) return heapMb
+        if (totalMb <= 0) return heapMb
         val cap = (totalMb.toLong() * SMALL_PHONE_HEAP_PERCENT / 100).toInt()
             .coerceAtLeast(SMALL_PHONE_HEAP_FLOOR_MB) / SETTING_STEP_MB * SETTING_STEP_MB
         return heapMb.coerceAtMost(cap)
