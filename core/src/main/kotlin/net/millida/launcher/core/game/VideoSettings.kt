@@ -95,6 +95,29 @@ object VideoSettings {
     }
 
     /**
+     * The lite mode of a weak phone: the distances only go down (a player's smaller value stays),
+     * particles go to the minimum, far entities are drawn at half the range. Returns true when the file changed.
+     */
+    fun applyLite(gameDir: File, distance: Int): Boolean {
+        val file = File(gameDir, "options.txt")
+        val existing = if (file.isFile) {
+            file.readLines().mapNotNull { line ->
+                val index = line.indexOf(':')
+                if (index <= 0) null else line.substring(0, index) to line.substring(index + 1)
+            }.toMap()
+        } else {
+            emptyMap()
+        }
+        val values = LinkedHashMap<String, String>()
+        values["renderDistance"] = minOf(existing["renderDistance"]?.toIntOrNull() ?: distance, distance).toString()
+        values["simulationDistance"] = minOf(existing["simulationDistance"]?.toIntOrNull() ?: distance, distance).toString()
+        values["particles"] = maxOf(existing["particles"]?.toIntOrNull() ?: 2, 2).toString()
+        val scaling = minOf(existing["entityDistanceScaling"]?.toDoubleOrNull() ?: 0.5, 0.5)
+        values["entityDistanceScaling"] = scaling.toString()
+        return setOptions(gameDir, values)
+    }
+
+    /**
      * With force the values are put in place even when the game has already
      * written its own: the heavy modes are exactly what the translation layer
      * draws wrong, and a player who turned them on by hand did not mean the

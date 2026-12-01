@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -60,13 +61,17 @@ import net.millida.launcher.core.install.LoaderFilesMissing
 import net.millida.launcher.core.loader.ForgeFamilyInstaller
 import net.millida.launcher.core.loader.ForgeInstallStep
 import net.millida.launcher.core.loader.LoaderKind
+import net.millida.launcher.core.mojang.MojangJson
 import net.millida.launcher.core.mojang.VersionManifest
 import net.millida.launcher.core.hosting.HostingServerState
 import net.millida.launcher.core.cabinet.AchievementsPage
 import net.millida.launcher.core.cabinet.NewsItem
 import net.millida.launcher.core.cabinet.WalletBalance
 import net.millida.launcher.core.cabinet.WalletOperation
+import net.millida.launcher.core.content.BisectNext
+import net.millida.launcher.core.content.BisectState
 import net.millida.launcher.core.content.MissingMod
+import net.millida.launcher.core.content.ModBisect
 import net.millida.launcher.core.content.ModCompat
 import net.millida.launcher.core.content.PreLaunchCache
 import net.millida.launcher.core.content.ModDependencies
@@ -131,6 +136,7 @@ import net.millida.launcher.core.portal.AccountSession
 import net.millida.launcher.core.portal.PortalProfile
 import net.millida.launcher.core.portal.Privacy
 import net.millida.launcher.core.profile.DISABLED_SUFFIX
+import net.millida.launcher.core.profile.OldLogs
 import net.millida.launcher.core.profile.Profile
 import net.millida.launcher.core.rating.LicenseFilter
 import net.millida.launcher.core.rating.RatedServer
@@ -181,6 +187,7 @@ import net.millida.launcher.core.game.GameResolution
 import net.millida.launcher.core.game.VideoSettings
 import net.millida.launcher.core.hud.HudStore
 import net.millida.launcher.core.hud.HudLayout
+import net.millida.launcher.core.rubies.Festive
 import net.millida.launcher.core.runtime.PhoneVersions
 import net.millida.launcher.core.runtime.RendererCatalog
 import net.millida.launcher.core.runtime.RuntimeImport
@@ -188,6 +195,7 @@ import net.millida.launcher.core.runtime.RuntimeManifest
 import net.millida.launcher.core.support.ReportRedaction
 import net.millida.launcher.ui.home.JoinPrompt
 import net.millida.launcher.ui.home.LobbyModel
+import net.millida.launcher.ui.humanSize
 import net.millida.launcher.ui.isCustomAccent
 import net.millida.launcher.ui.openLink
 import java.io.File
@@ -261,6 +269,8 @@ data class Message(
 )
 
 /** A start held back until the player agrees to play on a phone with little memory. */
+data class PendingLite(val profile: Profile, val serverAddress: String)
+
 data class PendingPlay(val profile: Profile, val serverAddress: String, val notice: LowMemoryNotice)
 
 data class PendingModOffer(val profile: Profile, val serverAddress: String)
@@ -276,6 +286,23 @@ data class PendingModProblems(val profile: Profile, val serverAddress: String, v
 /** A start that has to download [bytes] while the phone is on a metered network. */
 data class PendingCellular(val profile: Profile, val serverAddress: String, val bytes: Long)
 
+/** A server's own pack, waiting for the player's word before a join (desktop serverPack.ts). */
+data class ServerPackAsk(
+    val address: String,
+    val name: String,
+    val pack: net.millida.launcher.core.hosting.ServerPackFile,
+    /** The build already made from this pack, behind the server's version; null — not installed yet. */
+    val outdated: Profile? = null,
+    val serverId: String = "",
+    val revision: String = "",
+)
+
+/** The crash-mod search of the opened build and what it asks next. */
+data class BisectUi(val profileId: String, val state: net.millida.launcher.core.content.BisectState, val next: net.millida.launcher.core.content.BisectNext)
+
+/** [file] is needed by [by]; switching it off asks first. */
+data class ContentNeeded(val file: ContentFile, val by: List<String>)
+
 data class UiState(
     val screen: Screen = Screen.HOME,
     val profiles: List<Profile> = emptyList(),
@@ -286,6 +313,7 @@ data class UiState(
     val safeGraphics: Boolean = true,
     /** Каталог и Хостинг показываются экранами сайта (WebView), если модуль проверен. */
     val remoteUi: Boolean = true,
+    val testing: Boolean = false,
     /** Каталог открыт нативным экраном (его позвал экран сайта: установка, карточка проекта). */
     val nativeCatalog: Boolean = false,
     val memoryCeilingMb: Int = 4096,
@@ -406,10 +434,28 @@ data class UiState(
     val profilesLoaded: Boolean = false,
     val lowMemoryNotice: LowMemoryNotice? = null,
     val lowMemoryPlay: PendingPlay? = null,
+    /** «Для этого телефона мало памяти: включить лёгкий режим?» перед запуском большой сборки. */
+    val liteOffer: PendingLite? = null,
+    val liteMode: Boolean = false,
     val millidaModOffer: PendingModOffer? = null,
     val modProblems: PendingModProblems? = null,
     val cellularPlay: PendingCellular? = null,
     val linkJoin: MillidaLink.Join? = null,
+    /** Swear words in other people's messages are masked (desktop chatSafety). */
+    val chatFilter: Boolean = true,
+    /** The New Year theme now (desktop festive.ts), by the service's clock. */
+    val festive: net.millida.launcher.core.rubies.FestiveScene? = null,
+    val festiveSnow: Boolean = true,
+    val festiveMusic: Boolean = true,
+    val serverPackAsk: ServerPackAsk? = null,
+    val bisect: BisectUi? = null,
+    val textScale: Int = 100,
+    val highContrast: Boolean = false,
+    val oldLogBytes: Long = 0,
+    /** A mod other enabled mods need, waiting for «Выключить всё равно» (desktop 69307343). */
+    val contentNeeded: ContentNeeded? = null,
+    /** Servers a friend invited the player to (desktop FriendServers); empty hides the shelf. */
+    val friendServers: List<net.millida.launcher.core.hosting.PlayedServer> = emptyList(),
 ) {
     val busy: String? get() = tasks.lastOrNull()
 
@@ -439,7 +485,16 @@ private fun UiState.withPings(asked: Collection<String>, answers: Map<String, Se
 class LauncherViewModel(application: Application) : AndroidViewModel(application) {
     private val container = Container.get(application)
     private val prefs = Prefs(application)
-    private val state = MutableStateFlow(UiState())
+    private val state = MutableStateFlow(
+        UiState(
+            chatFilter = prefs.chatFilter,
+            textScale = prefs.textScale,
+            highContrast = prefs.highContrast,
+            festive = Festive.scene(null, prefs.festiveUntil, System.currentTimeMillis()),
+            festiveSnow = prefs.festiveSnow,
+            festiveMusic = prefs.festiveMusic,
+        ),
+    )
     val ui: StateFlow<UiState> = state.asStateFlow()
 
     val lobby = LobbyModel(container, viewModelScope) { text, isError -> notice(text, isError) }
@@ -493,7 +548,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     this@LauncherViewModel.notice(tr("Сборка «{name}» готова", profile.name))
                 }
+                if (!appResumed.value) gameReadyNotice.showBuild(profile.name)
             }
+
+            override fun keepAlive(): Job = keepAliveWhilePreparing()
 
             override fun markPending() = this@LauncherViewModel.markPending(Area.CATALOG)
 
@@ -537,7 +595,43 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     val aiBuilder = AiBuilderModel(container, viewModelScope, catalogModel, millidaHost)
 
+    /** Milli, the chat pack builder; it installs through [aiBuilder]'s pass with the versions it picked. */
+    private val wakeOnJoin = net.millida.launcher.core.hosting.WakeOnJoin(container.millidaAuth)
+
+    /** The party (desktop state/party.ts), polled while the launcher is on screen. */
+    val party = PartyModel(container.millidaAuth, viewModelScope) { text, isError -> notice(text, isError) }
+    val elfLetter = net.millida.launcher.ui.shop.ElfLetterModel(container, viewModelScope) { text, isError -> notice(text, isError) }
+
+    init {
+        viewModelScope.launch {
+            combine(appResumed, state.map { it.millidaSignedIn }) { resumed, signedIn -> resumed && signedIn }
+                .distinctUntilChanged()
+                .collectLatest { live ->
+                    while (live) {
+                        party.refresh()
+                        delay(if (party.state.value.party != null || party.state.value.invites.isNotEmpty()) PARTY_BUSY_MS else PARTY_IDLE_MS)
+                    }
+                }
+        }
+    }
+
+    val milli = net.millida.launcher.ui.milli.MilliModel(container, viewModelScope, aiBuilder, millidaHost, prefs)
+
     val packUpdates = PackUpdateModel(container, viewModelScope, catalogModel, millidaShelf, millidaHost)
+
+    init {
+        // Catalogue builds that update by themselves are brought up to date while the launcher is on screen.
+        viewModelScope.launch {
+            appResumed.collectLatest { resumed ->
+                if (!resumed) return@collectLatest
+                delay(net.millida.launcher.core.packs.PackAutoPass.FIRST_MS)
+                while (true) {
+                    if (state.value.millidaSignedIn) packUpdates.autoPass(state.value.profiles)
+                    delay(net.millida.launcher.core.packs.PackAutoPass.EVERY_MS)
+                }
+            }
+        }
+    }
 
     val hub = HubModel(application, HubClient(container.millidaAuth), container.rating, viewModelScope, ::loadErrorText)
 
@@ -560,6 +654,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     )
 
     val ambient = AmbientModel(application, LobbyMusic(container.layout, container.downloader, container.resolver), viewModelScope)
+
+    init {
+        watchFestive()
+    }
 
     val social = SocialModel(
         container,
@@ -661,7 +759,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 accentCustom = prefs.accentCustom,
                 bedrockMode = prefs.bedrockMode,
             safeGraphics = prefs.safeGraphics,
+            liteMode = prefs.liteMode ?: MemoryTuning.liteByDefault(container.deviceMemory().totalMb),
             remoteUi = prefs.remoteUi,
+            testing = prefs.testing,
                 memoryCeilingMb = MemoryTuning.settingCeilingMb(container.deviceMemory().totalMb),
                 soundMode = prefs.soundMode,
                 soundVolume = prefs.soundVolume,
@@ -801,7 +901,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     millidaShelf.signInChanged()
                     premium.signInChanged()
                     aiBuilder.loadQuota()
+                    if (!it) milli.signedOut()
+                    if (!it) party.signedOut()
                 }
+        }
+        viewModelScope.launch {
+            // Replies to the player's bug reports: once per start, after the first sign-in seen.
+            state.map { it.millidaSignedIn }.first { it }
+            support.checkBugReplies()
         }
         viewModelScope.launch {
             state.map { it.profilesLoaded to it.activeProfileId }
@@ -818,7 +925,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         appResumed.value = resumed
         if (resumed) millidaShelf.onResumed()
         if (resumed) premium.onResumed()
-        if (resumed) installReadyUpdate(manual = false)
+        if (resumed) resumeReadyUpdate()
         ambient.onResumed(resumed)
     }
 
@@ -847,6 +954,26 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             is MillidaLink.Invite -> {
                 open(Screen.FRIENDS)
                 social.offerInviteCode(link.code)
+            }
+            is MillidaLink.Screen -> open(
+                when (link.target) {
+                    "shop" -> Screen.SHOP
+                    "skins" -> Screen.SKINS
+                    "hosting" -> Screen.HOSTING
+                    "servers" -> Screen.SERVERS
+                    "plus" -> Screen.PLUS
+                    else -> Screen.FRIENDS
+                },
+            )
+            is MillidaLink.Chat -> openChat(ChatTarget.Dm(link.userId))
+            is MillidaLink.NewBuild -> {
+                open(Screen.HOME)
+                lobby.requestCreate(link.version, link.loader, link.name)
+            }
+            // A party shares a launch: joining by link always asks first.
+            is MillidaLink.Party -> {
+                open(Screen.FRIENDS)
+                party.askJoin(link.code)
             }
         }
     }
@@ -1037,6 +1164,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
      * left over from the previous build would be applied to this one's folder.
      */
     fun openBuild(profile: Profile) {
+        loadBisect(profile)
         state.update { current ->
             val same = current.openedProfileId == profile.id
             current.copy(
@@ -1161,13 +1289,129 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun toggleContent(file: ContentFile) = viewModelScope.launch(Dispatchers.IO) {
+    fun toggleContent(file: ContentFile, force: Boolean = false) = viewModelScope.launch(Dispatchers.IO) {
         guarded {
             val profile = state.value.openedProfile ?: return@guarded
             val dir = container.profiles.directory(profile)
+            if (file.enabled && !force && file.kind == ContentKind.MOD) {
+                // Switching off a mod others need stops them from starting: the player is asked first.
+                val needs = runCatching { ModDependencies.dependents(File(dir, ContentKind.MOD.folder), file.name) }.getOrDefault(emptyList())
+                if (needs.isNotEmpty()) {
+                    state.update { it.copy(contentNeeded = ContentNeeded(file, needs)) }
+                    return@guarded
+                }
+            }
             container.content.setEnabled(dir, file, !file.enabled)
         }
         refreshBuild()
+    }
+
+    fun dismissContentNeeded() = state.update { it.copy(contentNeeded = null) }
+
+    // ---- «Найти мод, из-за которого вылет» (desktop bisect.rs) ----
+
+    private fun bisectFile(profile: Profile) = File(container.profiles.directory(profile), ModBisect.STATE_FILE)
+
+    /** The search survives leaving the screen and the app: its state lives in the build. */
+    fun loadBisect(profile: Profile) = viewModelScope.launch(Dispatchers.IO) {
+        val saved = runCatching { MojangJson.decodeFromString(BisectState.serializer(), bisectFile(profile).readText()) }.getOrNull()
+        state.update { it.copy(bisect = saved?.let { s -> BisectUi(profile.id, s, nextOf(profile, s)) }) }
+    }
+
+    /**
+     * One step of the search at a time. A second tap on «Найти» used to start a second search whose
+     * snapshot was taken after the first had already turned half the mods off, so «Вернуть всё как было»
+     * left them off; a double «Вылетело» advanced the search twice.
+     */
+    private var bisectJob: Job? = null
+
+    private fun bisectStep(block: suspend () -> Unit) {
+        if (bisectJob?.isActive == true) return
+        bisectJob = viewModelScope.launch(Dispatchers.IO) { block() }
+    }
+
+    fun bisectStart() = bisectStep {
+        guarded {
+            val profile = state.value.openedProfile ?: return@guarded
+            // A search already under way (on screen or saved in the build) is not started over.
+            if (state.value.bisect?.profileId == profile.id || bisectFile(profile).exists()) return@guarded
+            val dir = container.profiles.directory(profile)
+            val mods = container.content.list(dir, ContentKind.MOD)
+            val enabled = mods.filter { it.enabled }
+            val started = ModBisect.start(
+                enabled.map { it.name.removeSuffix(DISABLED_SUFFIX) },
+                enabled.associate { it.name.removeSuffix(DISABLED_SUFFIX) to it.title.ifBlank { it.name } },
+            )
+            if (started == null) {
+                notice(tr("В сборке меньше двух включённых модов — искать не из чего"), isError = true)
+                return@guarded
+            }
+            advanceBisect(profile, started)
+        }
+        refreshBuild()
+    }
+
+    fun bisectAnswer(crashed: Boolean) = bisectStep {
+        guarded {
+            val profile = state.value.openedProfile ?: return@guarded
+            val current = state.value.bisect?.takeIf { it.profileId == profile.id } ?: return@guarded
+            advanceBisect(profile, ModBisect.answer(current.state, crashed))
+        }
+        refreshBuild()
+    }
+
+    /** «Проверить без него»: the last suspect alone goes off for one more run. */
+    fun bisectVerify() = bisectStep {
+        guarded {
+            val profile = state.value.openedProfile ?: return@guarded
+            val current = state.value.bisect?.takeIf { it.profileId == profile.id } ?: return@guarded
+            val graph = ModDependencies.graph(File(container.profiles.directory(profile), ContentKind.MOD.folder))
+            val check = ModBisect.verify(current.state, graph)
+            if (check == null) {
+                notice(tr("Этот мод нужен другим включённым модам — без них его не проверить"), isError = true)
+                return@guarded
+            }
+            applyBisect(profile, check.snapshot.toSet(), (check.crashing - check.testing.toSet()).toSet())
+            bisectFile(profile).writeText(MojangJson.encodeToString(BisectState.serializer(), check))
+            state.update { it.copy(bisect = BisectUi(profile.id, check, BisectNext.Test(check.testing))) }
+        }
+        refreshBuild()
+    }
+
+    /** Ends the search: the mods come back as before it, [disable] (the culprit) stays off. */
+    fun bisectFinish(disable: String? = null) = bisectStep {
+        guarded {
+            val profile = state.value.openedProfile ?: return@guarded
+            val current = state.value.bisect?.state
+            if (current != null) applyBisect(profile, current.snapshot.toSet(), current.snapshot.toSet() - setOfNotNull(disable))
+            bisectFile(profile).delete()
+            state.update { it.copy(bisect = null) }
+            notice(disable?.let { tr("«{mod}» выключен, остальные моды включены как были", current?.titles?.get(it) ?: it) } ?: tr("Моды сборки включены как до поиска"))
+        }
+        refreshBuild()
+    }
+
+    private fun nextOf(profile: Profile, saved: BisectState): BisectNext =
+        if (saved.testing.isNotEmpty()) BisectNext.Test(saved.testing) else ModBisect.plan(saved, ModDependencies.graph(File(container.profiles.directory(profile), ContentKind.MOD.folder)))
+
+    private fun advanceBisect(profile: Profile, from: BisectState) {
+        val graph = ModDependencies.graph(File(container.profiles.directory(profile), ContentKind.MOD.folder))
+        val next = ModBisect.plan(from, graph)
+        val saved = from.copy(testing = (next as? BisectNext.Test)?.off.orEmpty())
+        applyBisect(profile, saved.snapshot.toSet(), (saved.crashing - saved.testing.toSet()).toSet())
+        bisectFile(profile).writeText(MojangJson.encodeToString(BisectState.serializer(), saved))
+        state.update { it.copy(bisect = BisectUi(profile.id, saved, next)) }
+    }
+
+    /** Of the mods in [scope], exactly [on] are enabled afterwards; mods outside the search are not touched. */
+    private fun applyBisect(profile: Profile, scope: Set<String>, on: Set<String>) {
+        val dir = container.profiles.directory(profile)
+        for (file in container.content.list(dir, ContentKind.MOD)) {
+            val base = file.name.removeSuffix(DISABLED_SUFFIX)
+            if (base !in scope) continue
+            val want = base in on
+            if (file.enabled != want) container.content.setEnabled(dir, file, want)
+        }
     }
 
     fun deleteContent(file: ContentFile) = viewModelScope.launch(Dispatchers.IO) {
@@ -1415,6 +1659,36 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         state.update { it.copy(remoteUi = enabled) }
     }
 
+    /** «Тестирование»: follow the beta channel too; the check runs at once so a waiting beta shows up. */
+    fun setTesting(enabled: Boolean) {
+        prefs.testing = enabled
+        state.update { it.copy(testing = enabled) }
+        checkUpdate()
+    }
+
+    fun setLiteMode(enabled: Boolean) {
+        prefs.liteMode = enabled
+        state.update { it.copy(liteMode = enabled) }
+    }
+
+    fun acceptLiteOffer() {
+        val pending = state.value.liteOffer ?: return
+        setLiteMode(true)
+        state.update { it.copy(liteOffer = null) }
+        play(pending.profile, pending.serverAddress)
+    }
+
+    fun declineLiteOffer() {
+        val pending = state.value.liteOffer ?: return
+        setLiteMode(false)
+        state.update { it.copy(liteOffer = null) }
+        play(pending.profile, pending.serverAddress)
+    }
+
+    fun cancelLiteOffer() {
+        state.update { it.copy(liteOffer = null) }
+    }
+
     fun setSafeGraphics(enabled: Boolean) {
         prefs.safeGraphics = enabled
         state.update { it.copy(safeGraphics = enabled) }
@@ -1615,6 +1889,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             val privacy = runCatching { container.portal.privacy() }.getOrNull()
             val hosted = runCatching { container.hosting.servers() }.getOrDefault(emptyList())
             state.update { it.copy(portal = profile, privacy = privacy, hosted = hosted) }
+        }
+    }
+
+    /** The friends screen's invisible switch reads the privacy alone, without the whole account page. */
+    fun loadPrivacy() = viewModelScope.launch {
+        if (state.value.privacy != null || !millidaReady()) return@launch
+        attempt { container.portal.privacy() }.getOrNull()?.let { privacy -> state.update { it.copy(privacy = privacy) } }
+    }
+
+    /**
+     * «Невидимка» (desktop InvisibleToggle): the activity privacy set to only me,
+     * so friends see the player offline and without a last-seen time.
+     */
+    fun setInvisible(invisible: Boolean) = viewModelScope.launch {
+        try {
+            val updated = container.portal.updatePrivacy("showActivity", !invisible)
+            state.update { it.copy(privacy = updated) }
+            notice(if (invisible) tr("Невидимка: друзья видят тебя не в сети") else tr("Ты снова в сети для друзей"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            notice(tr("Не удалось сменить статус — попробуй ещё раз"), isError = true)
         }
     }
 
@@ -1833,6 +2129,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (!lobby.beginJoin(address)) return
+        viewModelScope.launch {
+            // A sleeping Millida server wakes on join: say so, or the minute it takes reads as a hang.
+            if (wakeOnJoin.wakes(address)) notice(tr("Сервер просыпается — вход займёт до минуты"))
+        }
         container.telemetry.track(
             TelemetryType.SERVER_JOIN,
             if (slug.isNotEmpty()) {
@@ -1843,6 +2143,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
         viewModelScope.launch {
             try {
+                // A Millida hosting server can publish the pack its players need: join through it.
+                if (skipPackFor != address && joinWithServerPack(address, name)) return@launch
+                skipPackFor = null
                 val releases = state.value.versions.map { it.id }
                 val server = lobby.wantedVersions(address, versions, releases)
                 val wanted = server.versions
@@ -1870,7 +2173,93 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private val serverPack = net.millida.launcher.core.hosting.ServerPack(container.millidaAuth)
+
+    /** True when the server's own pack decided the join (joined, asked or declined); false — the usual version pick. */
+    private suspend fun joinWithServerPack(address: String, name: String): Boolean {
+        val answer = serverPack.of(address) ?: return false
+        val pack = answer.pack ?: return false
+        if (!net.millida.launcher.core.hosting.ServerPack.installable(pack)) return false
+        if (net.millida.launcher.core.hosting.ServerPack.byRevision(pack)) {
+            // FTB and uploaded packs: the build made for this server, compared by the server's revision.
+            val bound = serverPackBuilds()[answer.serverId]
+            val built = bound?.let { b -> state.value.profiles.firstOrNull { it.id == b.profileId } }
+            if (built != null && bound.revision == answer.revision) {
+                joinServer(built, address, name)
+                return true
+            }
+            state.update { it.copy(serverPackAsk = ServerPackAsk(address, name, pack, outdated = built, serverId = answer.serverId, revision = answer.revision)) }
+            return true
+        }
+        val builds = withContext(Dispatchers.IO) {
+            state.value.profiles.mapNotNull { profile ->
+                PackOriginStore.read(container.profiles.directory(profile))?.let { profile to it }
+            }
+        }
+        val have = builds.firstOrNull { (_, origin) -> origin.source == pack.source && origin.id == pack.projectId }
+        if (have != null && (pack.versionId == null || have.second.versionId == pack.versionId)) {
+            joinServer(have.first, address, name)
+            return true
+        }
+        state.update { it.copy(serverPackAsk = ServerPackAsk(address, name, pack, outdated = have?.first)) }
+        return true
+    }
+
+    /** «Поставить» / «Обновить и зайти»: the server's pack goes in, then the join. */
+    fun confirmServerPack() {
+        val ask = state.value.serverPackAsk ?: return
+        state.update { it.copy(serverPackAsk = null) }
+        val pack = ask.pack
+        val title = net.millida.launcher.core.hosting.ServerPack.title(pack)
+        catalogModel.runModpack(
+            key = "server-pack:" + ask.address,
+            title = title,
+            onInstalled = { built -> joinServer(built, ask.address, ask.name) },
+        ) { onStep ->
+            val outdated = ask.outdated
+            // FTB and uploaded packs have no update in place: a new revision installs as a new build, as on the desktop.
+            val built = when {
+                pack.source == "upload" -> container.packs.installServerPackFile(ask.serverId, pack.sha512.orEmpty(), pack.size ?: 0, pack.name, onProgress = onStep)
+                pack.source == "ftb" -> container.packs.installFtbModpack(pack.projectId?.toLongOrNull() ?: 0, onProgress = onStep)
+                outdated != null -> container.packs.update(outdated, pack.versionId, onProgress = onStep)
+                pack.source == "curseforge" -> container.packs.installCurseForgeModpack(pack.projectId.orEmpty(), pack.versionId, onProgress = onStep)
+                else -> container.packs.installModrinthModpack(pack.projectId.orEmpty(), pack.versionId, onProgress = onStep)
+            }
+            if (net.millida.launcher.core.hosting.ServerPack.byRevision(pack) && ask.serverId.isNotEmpty()) {
+                rememberServerPackBuild(ask.serverId, net.millida.launcher.core.hosting.ServerPackBuild(built.id, ask.revision))
+            }
+            built
+        }
+    }
+
+    private fun serverPackBuilds(): Map<String, net.millida.launcher.core.hosting.ServerPackBuild> =
+        net.millida.launcher.core.hosting.ServerPack.decode(prefs.serverPackBuilds)
+
+    private fun rememberServerPackBuild(serverId: String, build: net.millida.launcher.core.hosting.ServerPackBuild) {
+        prefs.serverPackBuilds = net.millida.launcher.core.hosting.ServerPack.encode(serverPackBuilds() + (serverId to build))
+    }
+
+    /** «Зайти без неё» / «Зайти старой»: the usual join, without the server's pack. */
+    fun skipServerPack() {
+        val ask = state.value.serverPackAsk ?: return
+        state.update { it.copy(serverPackAsk = null) }
+        val old = ask.outdated
+        if (old != null) joinServer(old, ask.address, ask.name) else playServerWithoutPack(ask.address, ask.name)
+    }
+
+    fun dismissServerPack() = state.update { it.copy(serverPackAsk = null) }
+
+    private fun playServerWithoutPack(address: String, name: String) {
+        skipPackFor = address
+        playServer(address, name, emptyList())
+    }
+
+    @Volatile
+    private var skipPackFor: String? = null
+
     fun joinServer(profile: Profile, address: String, name: String) {
+        // The leader's join calls the party along; the others are asked, never started.
+        party.leaderJoins(address, name, profile.gameVersion)
         lobby.dismissJoin()
         state.update { it.copy(activeProfileId = profile.id) }
         joinNames[address] = name
@@ -2155,6 +2544,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             .recoverCatching { container.installer.missingBytes(profile.gameVersion) }
             .getOrDefault(0L)
 
+    /** The first-run answers leave once, only with the player's consent to statistics (desktop OnboardingSurvey). */
+    fun sendSurvey(answers: Map<String, String>) {
+        if (surveySent || answers.isEmpty() || !container.telemetry.enabled) return
+        surveySent = true
+        container.telemetry.track(
+            TelemetryType.SCREEN_VIEW,
+            EventData()
+                .put("screen", "onboarding-survey")
+                .put("heard", answers["heard"].orEmpty())
+                .put("plays", answers["plays"].orEmpty())
+                .put("license", answers["license"].orEmpty())
+                .build(),
+        )
+    }
+
+    private var surveySent = false
+
     fun finishOnboarding() {
         prefs.onboardingDone = true
         state.update { it.copy(onboarding = false) }
@@ -2185,7 +2591,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         runTask(tr("Считаем кэш"), silent = true) {
             val size = directorySize(getApplication<Application>().cacheDir) +
                 directorySize(container.layout.caches)
-            state.update { it.copy(cacheBytes = size) }
+            val logs = OldLogs.size(container.layout.profiles)
+            state.update { it.copy(cacheBytes = size, oldLogBytes = logs) }
         }
     }
 
@@ -2218,6 +2625,15 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 },
                 isError = result.failed > 0,
             )
+        }
+    }
+
+    /** Logs and crash reports older than two weeks in every build (desktop DiskUsage). */
+    fun cleanOldLogs() = viewModelScope.launch {
+        runTask(tr("Чистим…")) {
+            val freed = withContext(Dispatchers.IO) { OldLogs.clean(container.layout.profiles) }
+            state.update { it.copy(oldLogBytes = 0) }
+            notice(tr("Освобождено: {size}", humanSize(freed)))
         }
     }
 
@@ -2660,6 +3076,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     /** Package that is downloaded and verified, waiting for a moment to install. */
     private var readyUpdate: UpdateRelease? = null
+
+    /** The player tapped «Обновить» and was sent to the "install unknown apps" switch. */
+    private var installAwaitsPermission = false
     private var backgroundJob: kotlinx.coroutines.Job? = null
 
     private fun unmeteredNetwork(): Boolean {
@@ -2690,12 +3109,31 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun resumeReadyUpdate() {
+        val carried = UpdatePolicy.resumesInstall(
+            sentToSettings = installAwaitsPermission,
+            canInstall = SelfInstaller.canInstall(getApplication()),
+        )
+        if (carried) installAwaitsPermission = false
+        installReadyUpdate(manual = carried)
+    }
+
     /** Installs the downloaded package unless the game is running; asked again on return from the game. */
+    private var installJob: kotlinx.coroutines.Job? = null
+
     private fun installReadyUpdate(manual: Boolean) {
         val release = readyUpdate ?: return
+        installJob?.cancel()
+        installJob = viewModelScope.launch { installVerified(release, manual) }
+    }
+
+    /** The digest of a 25 MB package takes seconds on a weak phone, so it is read off the main thread. */
+    private suspend fun installVerified(release: UpdateRelease, manual: Boolean) {
         val app = getApplication<android.app.Application>()
+        val verified = withContext(Dispatchers.IO) { container.updates.verify(release) }
+        if (readyUpdate != release) return
         val moment = UpdatePolicy.installMoment(
-            packageReady = container.updates.verify(release),
+            packageReady = verified,
             gameAlive = GameProcess.alive(app),
         )
         if (moment != InstallMoment.Install) return
@@ -2703,8 +3141,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         if (!SelfInstaller.canInstall(app)) {
             // never throw the player into settings uninvited
             if (manual) {
+                installAwaitsPermission = true
                 SelfInstaller.openInstallSettings(app)
-                notice(tr("Разреши установку из лаунчера и нажми снова"), isError = true)
+                notice(tr("Разреши установку из лаунчера и вернись — обновление продолжится само"), isError = true)
             }
             return
         }
@@ -2742,6 +3181,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun postponeUpdate() {
         val release = (state.value.updateVerdict as? UpdateVerdict.Available)?.release
         if (release != null) prefs.updateOfferSkipped = release.versionCode
+        installAwaitsPermission = false
         state.update { it.copy(updateOffer = false) }
     }
 
@@ -2980,6 +3420,52 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         social.openThread(target)
     }
 
+    /** An invite is the friend's move: a failure keeps the shelf as it was, nothing to retry by hand. */
+    fun loadFriendServers() = viewModelScope.launch {
+        if (!state.value.millidaSignedIn) return@launch
+        val list = try {
+            withContext(Dispatchers.IO) { container.hosting.playedServers() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return@launch
+        }
+        state.update { it.copy(friendServers = list) }
+    }
+
+    fun leaveFriendServer(id: String) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) { container.hosting.leavePlayed(id) }
+            state.update { s -> s.copy(friendServers = s.friendServers.filterNot { it.id == id }) }
+            notice(tr("Вы вышли из команды сервера"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            notice(tr("Не получилось — попробуй ещё раз"), isError = true)
+        }
+    }
+
+    /** Mojang's news feed, read once in three hours per run (desktop McNews). */
+    val mcNews = net.millida.launcher.core.news.McNews(container.downloader)
+
+    /** The shared wallpaper library (desktop WallpaperLibrary). */
+    val wallpaperLibrary = net.millida.launcher.core.media.WallpaperLibrary(
+        container.millidaAuth,
+        net.millida.launcher.core.http.Downloader.shared(),
+        net.millida.launcher.core.account.MILLIDA_API,
+    )
+
+    fun setChatFilter(on: Boolean) {
+        prefs.chatFilter = on
+        state.update { it.copy(chatFilter = on) }
+    }
+
+    fun chatRulesAccepted(): Boolean = prefs.chatRulesAccepted
+
+    fun acceptChatRules() {
+        prefs.chatRulesAccepted = true
+    }
+
     fun openFriendProfile(userId: String) {
         openChat(ChatTarget.Dm(userId))
         social.showProfile(userId)
@@ -3064,6 +3550,49 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     private fun reloadProfiles() {
         state.update { it.copy(profiles = container.profiles.load()) }
+    }
+
+    /**
+     * The service's time from /rubies/rules (public): the festive season follows it. Asked at start
+     * and every half hour; without an answer the season the service confirmed keeps going until its end.
+     */
+    private fun watchFestive() = viewModelScope.launch {
+        val rubies = net.millida.launcher.core.rubies.RubiesClient(container.millidaAuth)
+        while (true) {
+            val server = try {
+                Festive.serverTime(withContext(Dispatchers.IO) { rubies.rules() }.now)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                null
+            }
+            if (server != null) prefs.festiveUntil = Festive.until(server)
+            val scene = Festive.scene(server, prefs.festiveUntil, System.currentTimeMillis())
+            state.update { it.copy(festive = scene) }
+            ambient.setFestive(scene != null && prefs.festiveMusic)
+            delay(if (server != null) FESTIVE_ASK_MS else FESTIVE_RETRY_MS)
+        }
+    }
+
+    fun setFestiveSnow(on: Boolean) {
+        prefs.festiveSnow = on
+        state.update { it.copy(festiveSnow = on) }
+    }
+
+    fun setFestiveMusic(on: Boolean) {
+        prefs.festiveMusic = on
+        state.update { it.copy(festiveMusic = on) }
+        ambient.setFestive(on && state.value.festive != null)
+    }
+
+    fun setTextScale(percent: Int) {
+        prefs.textScale = percent
+        state.update { it.copy(textScale = prefs.textScale) }
+    }
+
+    fun setHighContrast(on: Boolean) {
+        prefs.highContrast = on
+        state.update { it.copy(highContrast = on) }
     }
 
     fun setThemeMode(mode: String) {
@@ -3371,8 +3900,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val mojangCapes: MojangCapes by lazy { MojangCapes(container.wardrobe, viewModelScope) }
 
     /** The try-on bill: the shop takes the rubies, and only what it confirmed becomes owned and goes on. */
-    fun buyTryOn(items: List<net.millida.launcher.core.cosmetics.CosmeticItem>) {
-        shop.buyFromWardrobe(items.map { it.art() }) { codes -> cosmeticWardrobe.wearBought(codes) }
+    fun buyTryOn(bill: net.millida.launcher.core.rubies.WardrobeBill) {
+        shop.buyFromWardrobe(bill.items.map { it.art() }, bill.prices) { codes -> cosmeticWardrobe.wearBought(codes) }
     }
 
     /** The mod's items, emotes, saved looks and the site's skin showcase, shared by the character screen and the lobby. */
@@ -3600,6 +4129,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             state.update { it.copy(loginGate = true) }
             return
         }
+        if (!memoryConfirmed && prefs.liteMode == null) {
+            val mods = File(container.profiles.directory(profile), "mods")
+                .listFiles { file -> file.extension == "jar" }?.size ?: 0
+            if (MemoryTuning.liteOffer(container.deviceMemory(), mods)) {
+                state.update { it.copy(liteOffer = PendingLite(profile, serverAddress)) }
+                return
+            }
+        }
         if (!memoryConfirmed) {
             val low = MemoryTuning.lowMemory(container.deviceMemory())
             if (low != null) {
@@ -3730,6 +4267,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         frameCap = if (prefs.highRefresh) FrameCap.forDisplay(displayRefreshRates()) else null,
                     )
                     VideoSettings.setOptions(container.profiles.directory(build), mapOf("autoJump" to prefs.autoJump.toString()))
+                    val totalMb = container.deviceMemory().totalMb
+                    if (prefs.liteMode ?: MemoryTuning.liteByDefault(totalMb)) {
+                        VideoSettings.applyLite(container.profiles.directory(build), MemoryTuning.liteDistance(totalMb))
+                    }
                     VideoSettings.setLanguageIfUnset(container.profiles.directory(build), net.millida.launcher.core.i18n.I18n.code)
                     val blocked = PhoneBlockedMods.disableIn(File(container.profiles.directory(build), "mods"))
                     if (blocked.isNotEmpty()) notice(tr("Отключены моды, которые на телефоне не работают. {0}", blocked.joinToString("; ")))
@@ -3814,14 +4355,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** A build that is already in place starts before the delay runs out and never raises the service. */
+    private var keepAliveHolders = 0
+
+    /** Game preparation and a build install may overlap: the service stays up until the last of them lets go. */
     private fun keepAliveWhilePreparing(): Job = viewModelScope.launch {
         delay(DOWNLOAD_NOTICE_DELAY_MS)
         val app = getApplication<Application>()
-        GameInstallService.start(app)
+        if (keepAliveHolders++ == 0) GameInstallService.start(app)
         try {
             awaitCancellation()
         } finally {
-            GameInstallService.stop(app)
+            if (--keepAliveHolders == 0) GameInstallService.stop(app)
         }
     }
 
@@ -4618,6 +5162,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private companion object {
+        const val FESTIVE_ASK_MS = 30 * 60_000L
+        const val FESTIVE_RETRY_MS = 60_000L
+        const val PARTY_BUSY_MS = 15_000L
+        const val PARTY_IDLE_MS = 60_000L
         /** What the server accepts as a texture: half a megabyte of PNG. */
         const val SKIN_LIMIT = 512 * 1024
 

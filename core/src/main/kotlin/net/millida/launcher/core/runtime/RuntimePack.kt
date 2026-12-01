@@ -327,10 +327,23 @@ class RuntimeInstaller(
     private suspend fun unpackLayer(parts: LayerParts, onProgress: (TransferProgress) -> Unit): InstalledLayer {
         val bridge = parts.bridge
         val renderer = parts.renderer
-        val bridgeDir = unpackOnce(bridge.id, bridge.url, bridge.sha256, bridge.size, onProgress)
+        var bridgeDir = unpackOnce(bridge.id, bridge.url, bridge.sha256, bridge.size, onProgress)
         val rendererDir = unpackOnce(renderer.folder, renderer.url, renderer.sha256, renderer.size, onProgress)
+        // Telemetry 27-30.11.2026: 71 failed starts of 14 players ended in «мост распакован не полностью».
+        // The stamp is written after a full unpack, so a jar missing under a valid stamp was deleted
+        // afterwards (a phone cleaner, a half-cleared storage). Unpack the bridge again, once.
+        if (!bridgeComplete(parts, bridgeDir)) {
+            File(bridgeDir, STAMP).delete()
+            bridgeDir = unpackOnce(bridge.id, bridge.url, bridge.sha256, bridge.size, onProgress)
+        }
         return layerOf(parts, bridgeDir, rendererDir)
     }
+
+    private fun bridgeComplete(parts: LayerParts, bridgeDir: File): Boolean = runCatching {
+        val names = parts.bridge.classpath
+        if (names.isEmpty()) bridgeDir.listFiles { f -> f.extension == "jar" }.orEmpty().isNotEmpty()
+        else names.all { SafePath.join(bridgeDir, it).isFile }
+    }.getOrDefault(false)
 
     private fun layerOf(parts: LayerParts, bridgeDir: File, rendererDir: File): InstalledLayer {
         val bridge = parts.bridge

@@ -116,6 +116,9 @@ internal fun readyTargets(columns: List<PassColumn>): List<DailyTarget.Cell> = b
     }
 }
 
+/** The New Year calendar's own actions: bring the fire back, and «Огонёк погас» shown once per burn. */
+internal class StreakActs(val onRestore: () -> Unit, val seen: (String) -> Boolean, val markSeen: (String) -> Unit)
+
 /** Something else to take when the pass cells are empty: a week star or a pack quest, the desktop's `extra`. */
 internal class PassExtra(val busy: Boolean, val onClaim: () -> Unit)
 
@@ -129,8 +132,26 @@ internal fun DailyPassCard(
     onElapsed: () -> Unit,
     modifier: Modifier = Modifier,
     extra: PassExtra? = null,
+    streak: StreakActs? = null,
 ) {
     val colors = millida
+    val ladder = status.ladder?.takeIf { status.newYear && it.steps.isNotEmpty() }
+    if (ladder != null && streak != null) {
+        StreakPassCard(
+            ladder = ladder,
+            own = status.plus,
+            claiming = claiming,
+            plusPrice = plusPriceKopecks?.takeIf { it > 0 }?.let(::rubles).orEmpty(),
+            onClaim = { at, plusRow -> onClaim(DailyTarget.Cell(at, if (plusRow) TrackRow.PLUS else TrackRow.FREE)) },
+            onClaimAll = { onClaim(DailyTarget.All) },
+            onRestore = streak.onRestore,
+            onPlus = onPlus,
+            fireOutSeen = streak.seen,
+            markFireOutSeen = streak.markSeen,
+            modifier = modifier,
+        )
+        return
+    }
     val columns = remember(status) { passColumns(status) }
     MCard(modifier = modifier, contentPadding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {

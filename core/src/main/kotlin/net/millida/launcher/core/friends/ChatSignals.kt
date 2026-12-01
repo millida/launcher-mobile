@@ -49,6 +49,8 @@ object FriendProfileStats {
     private const val DAY_SECONDS = 86_400.0
 
     fun rows(card: FriendProfileCard, nowSeconds: Long): List<Pair<String, String>> = buildList {
+        if (card.online) place(card)?.let { add(tr("Сейчас") to it) }
+        card.friendsSince?.let { add(tr("Друзья с") to SINCE.format(java.time.Instant.ofEpochMilli(it))) }
         card.totalSeconds?.let { add(tr("Всего в игре") to playtime(it)) }
         card.sessions?.let { add(tr("Запусков") to it.toString()) }
         card.lastBuild?.takeIf { it.isNotBlank() }?.let { add(tr("Последняя сборка") to it) }
@@ -58,6 +60,18 @@ object FriendProfileStats {
             add(tr("Последний сервер") to if (ago.isEmpty()) server else "$server · $ago")
         }
     }
+
+    /** The site is any browser, so it names no device. */
+    fun place(card: FriendProfileCard): String? = when (card.place) {
+        "game" -> (card.serverName?.takeIf { it.isNotBlank() } ?: card.build?.takeIf { it.isNotBlank() })
+            ?.let { tr("В игре: {where}", it) } ?: tr("В игре")
+        "launcher" -> tr("В лаунчере")
+        "web" -> tr("На сайте")
+        else -> null
+    }
+
+    private val SINCE: java.time.format.DateTimeFormatter =
+        java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy").withZone(java.time.ZoneId.systemDefault())
 
     fun joinable(card: FriendProfileCard): Boolean = card.playing && !card.serverIp.isNullOrBlank()
 

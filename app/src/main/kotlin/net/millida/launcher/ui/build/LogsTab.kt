@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -29,6 +30,7 @@ import net.millida.launcher.Area
 import net.millida.launcher.LauncherViewModel
 import net.millida.launcher.UiState
 import net.millida.launcher.core.i18n.tr
+import net.millida.launcher.core.logs.LogShare
 import net.millida.launcher.shareFile
 import net.millida.launcher.ui.MButtonRow
 import net.millida.launcher.ui.MButtonSize
@@ -96,6 +98,7 @@ private fun LogActions(text: String, model: LauncherViewModel) {
     val scope = rememberCoroutineScope()
     val support by model.support.state.collectAsStateWithLifecycle()
     var reporting by rememberSaveable { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     MButtonRow(Modifier.padding(top = 10.dp, bottom = 10.dp)) {
         MSecondaryButton(
             tr("Скопировать"),
@@ -121,6 +124,25 @@ private fun LogActions(text: String, model: LauncherViewModel) {
             },
             icon = MIcons.share,
             size = MButtonSize.Small,
+        )
+        MSecondaryButton(
+            tr("Поделиться логом"),
+            onClick = {
+                if (sharing) return@MSecondaryButton
+                sharing = true
+                scope.launch {
+                    // A public link on logs.millida.net: support opens it without a file.
+                    val link = runCatching { LogShare().share(text) }
+                    sharing = false
+                    link.onSuccess {
+                        clipboard.setText(AnnotatedString(it))
+                        model.notice(tr("Ссылка на лог скопирована"))
+                    }.onFailure { model.notice(it.message ?: tr("logs.millida.net отклонил лог"), isError = true) }
+                }
+            },
+            icon = MIcons.link,
+            size = MButtonSize.Small,
+            loading = sharing,
         )
         MSecondaryButton(
             tr("Сообщить об ошибке"),

@@ -116,4 +116,58 @@ class DownloaderMirrorTest {
             assertTrue(error.message.orEmpty(), error.message.orEmpty().contains("не удалось скачать"))
         }
     }
+
+    @Test
+    fun `имя не определилось — зеркало берёт файл сразу, без пяти кругов ожидания`() {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setBody("mirrored " + request.path)
+        }
+        server.start()
+        try {
+            val lookups = java.util.concurrent.atomic.AtomicInteger()
+            val dns = object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<java.net.InetAddress> {
+                    if (hostname == "blocked.invalid") {
+                        lookups.incrementAndGet()
+                        throw java.net.UnknownHostException(hostname)
+                    }
+                    return okhttp3.Dns.SYSTEM.lookup(hostname)
+                }
+            }
+            val mirror = server.url("/dl").toString()
+            val downloader = Downloader(
+                OkHttpClient.Builder().dns(dns).build(),
+                attempts = 5,
+                mirrorOf = { url -> if (url.contains("blocked.invalid")) mirror + "?url=x" else null },
+            )
+            val target = File(tmp.root, "asset.bin")
+            val started = System.currentTimeMillis()
+            runBlocking { downloader.fetch(RemoteFile("https://blocked.invalid/ab/abc", target)) }
+
+            assertEquals("mirrored /dl?url=x", target.readText())
+            assertEquals("мёртвое имя спрошено один раз, а не пять", 1, lookups.get())
+            assertTrue("без пауз между кругами", System.currentTimeMillis() - started < 3_000)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `имя не определилось и зеркала нет — прежние пять кругов`() {
+        val lookups = java.util.concurrent.atomic.AtomicInteger()
+        val dns = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                lookups.incrementAndGet()
+                throw java.net.UnknownHostException(hostname)
+            }
+        }
+        val downloader = Downloader(OkHttpClient.Builder().dns(dns).build(), attempts = 2, mirrorOf = { null })
+        val failure = runCatching {
+            runBlocking { downloader.text("https://blocked.invalid/x") }
+        }.exceptionOrNull()
+
+        assertTrue(failure is java.io.IOException)
+        assertEquals("без зеркала повторы остаются", 2, lookups.get())
+    }
 }

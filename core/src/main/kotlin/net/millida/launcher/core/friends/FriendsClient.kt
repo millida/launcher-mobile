@@ -108,6 +108,8 @@ class FriendsClient(private val auth: MillidaAuth) {
             lastServer = stats?.textOrNull("lastServer"),
             lastServerName = stats?.textOrNull("lastServerName"),
             lastPlayedAt = stats?.number("lastPlayedAt")?.takeIf { it > 0 },
+            place = response.textOrNull("place")?.takeIf { it == "game" || it == "launcher" || it == "web" },
+            friendsSince = response.number("friendsSince")?.takeIf { it > 0 },
         )
     }
 

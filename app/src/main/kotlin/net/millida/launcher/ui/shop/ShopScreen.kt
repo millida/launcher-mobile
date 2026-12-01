@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +55,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.millida.launcher.LauncherViewModel
 import net.millida.launcher.Screen
@@ -68,12 +72,20 @@ import net.millida.launcher.core.rubies.RubyPack
 import net.millida.launcher.core.rubies.SetColorway
 import net.millida.launcher.core.rubies.ShopCard
 import net.millida.launcher.core.rubies.ShopCase
+import net.millida.launcher.core.rubies.ShopCollection
+import net.millida.launcher.core.rubies.ShopCollections
 import net.millida.launcher.core.rubies.ShopSet
 import net.millida.launcher.core.rubies.ShopSource
 import net.millida.launcher.core.rubies.WeeklyAny
+import net.millida.launcher.core.rubies.WorkshopFragment
 import net.millida.launcher.core.rubies.WorkshopOffer
 import net.millida.launcher.core.rubies.questState
+import net.millida.launcher.core.rubies.quoteCodes
+import net.millida.launcher.core.rubies.quotedCards
+import net.millida.launcher.core.rubies.trendCards
+import net.millida.launcher.core.rubies.trendCodes
 import net.millida.launcher.ui.LocalWideLayout
+import net.millida.launcher.ui.MBadge
 import net.millida.launcher.ui.effectiveScreenHeightDp
 import net.millida.launcher.ui.effectiveScreenWidthDp
 import net.millida.launcher.ui.MBalanceBadge
@@ -90,6 +102,7 @@ import net.millida.launcher.ui.MScreen
 import net.millida.launcher.ui.MSecondaryButton
 import net.millida.launcher.ui.MSecHead
 import net.millida.launcher.ui.MShardBalance
+import net.millida.launcher.ui.MPixelLoader
 import net.millida.launcher.ui.MSkeleton
 import net.millida.launcher.ui.MTextButton
 import net.millida.launcher.ui.MTextLink
@@ -102,16 +115,21 @@ import net.millida.launcher.ui.openLinkOrNotice
 import net.millida.launcher.ui.screenPadding
 import net.millida.launcher.ui.character.CharacterLook
 import net.millida.launcher.ui.character.characterLookOf
+import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 private const val KEY_RUBIES = "rubies-head"
 private const val KEY_PASS = "pass-head"
 private const val SHARD_ITEMS = 6
+private const val PLAY_POLL_MS = 60_000L
 private val PACK_CELL = 150.dp
 private val CASE_CELL = 170.dp
 private val SHARD_CELL = 130.dp
-private val UNTIL: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM").withZone(ZoneId.of("Europe/Moscow"))
+private val STORE_WAIT_HEIGHT = 240.dp
+private val UNTIL_ZONE: ZoneId = ZoneId.of("Europe/Moscow")
+private val UNTIL: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM").withZone(UNTIL_ZONE)
+private val UNTIL_WITH_YEAR: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy").withZone(UNTIL_ZONE)
 
 private sealed interface ShopPrompt {
     data class Buy(val card: ShopCard, val source: ShopSource) : ShopPrompt
@@ -146,7 +164,12 @@ private fun columnsOf(cell: Dp, most: Int): Int {
     return (room / cell).toInt().coerceIn(2, most)
 }
 
-internal fun untilText(iso: String?): String? = parseInstant(iso)?.let { UNTIL.format(it) }
+/** A year-long or gifted subscription ends next year: without the year «до 26.10» in December reads as already over. */
+internal fun untilText(iso: String?, now: Instant = Instant.now()): String? {
+    val end = parseInstant(iso) ?: return null
+    val sameYear = end.atZone(UNTIL_ZONE).year == now.atZone(UNTIL_ZONE).year
+    return (if (sameYear) UNTIL else UNTIL_WITH_YEAR).format(end)
+}
 
 /** The cell list comes with the storefront; the bonus over the base rate comes with the rules. */
 internal fun packsOf(shop: ShopState): List<RubyPack>? {
@@ -189,10 +212,29 @@ private fun ShopPage(state: UiState, model: LauncherViewModel, modifier: Modifie
     var oddsOpen by remember { mutableStateOf(false) }
     var plusOpen by remember { mutableStateOf(false) }
     var setOpen by remember { mutableStateOf<String?>(null) }
+    var gift by remember { mutableStateOf<GiftWant?>(null) }
     var caseLook by remember { mutableStateOf<ShopCase?>(null) }
     val setPicks = remember { mutableStateMapOf<String, String>() }
 
     LaunchedEffect(state.millidaSignedIn) { model.shop.open(state.millidaSignedIn) }
+
+    val cosmetics by model.cosmeticWardrobe.state.collectAsState()
+    ElfLetterOverlay(model = model.elfLetter, catalog = cosmetics.catalog.items)
+    // The collections' pieces go into the same price question as the trend rail.
+    val collectionItems = remember(shop.collections, cosmetics.catalog) {
+        shop.collections.map { it to ShopCollections.members(it, cosmetics.catalog.items) }
+    }
+    val trendAsk = remember(cosmetics.catalog, cosmetics.owned, collectionItems) {
+        (trendCodes(cosmetics.catalog.items, cosmetics.owned) + collectionItems.flatMap { (_, items) -> quoteCodes(items, cosmetics.owned) }).distinct()
+    }
+    LaunchedEffect(trendAsk, state.millidaSignedIn, shop.signedIn) { if (shop.signedIn) model.shop.quoteTrend(trendAsk) }
+    val trend = remember(cosmetics.catalog, cosmetics.owned, shop.trendQuotes) {
+        trendCards(cosmetics.catalog.items, cosmetics.owned, shop.trendQuotes)
+    }
+    val collectionRails = remember(collectionItems, cosmetics.owned, shop.trendQuotes) {
+        collectionItems.map { (collection, items) -> collection to quotedCards(items, cosmetics.owned, shop.trendQuotes) }
+            .filter { (_, cards) -> cards.size >= ShopCollections.MIN_ITEMS }
+    }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, model) {
@@ -201,6 +243,15 @@ private fun ShopPage(state: UiState, model: LauncherViewModel, modifier: Modifie
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(lifecycle, model) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(PLAY_POLL_MS)
+                model.shop.pollPlay()
+            }
+        }
     }
 
     val link = shop.link
@@ -222,6 +273,18 @@ private fun ShopPage(state: UiState, model: LauncherViewModel, modifier: Modifie
         }
         val index = feed.at[key] ?: return
         scope.launch { listState.animateScrollToItem(index) }
+    }
+
+    LaunchedEffect(shop.passFocus) {
+        if (shop.passFocus == 0) return@LaunchedEffect
+        // The feed fills in as the sections arrive: wait for the pass to have a row.
+        repeat(30) {
+            if (staged || feed.at[KEY_PASS] != null) {
+                scrollTo(KEY_PASS)
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(100)
+        }
     }
 
     val toPacks = { scrollTo(KEY_RUBIES) }
@@ -277,11 +340,13 @@ private fun ShopPage(state: UiState, model: LauncherViewModel, modifier: Modifie
         onPack = { pack ->
             val wallet = shop.walletKopecks
             val missing = if (wallet != null) pack.kopecks - wallet else 0L
-            prompt = if (missing > 0) ShopPrompt.PackShort(pack, (missing + 99) / 100 * 100) else ShopPrompt.Pack(pack)
+            // With a promo code in hand the sheet opens anyway: the discount may cover the gap.
+            prompt = if (missing > 0 && !model.shop.hasPromoCode()) ShopPrompt.PackShort(pack, (missing + 99) / 100 * 100) else ShopPrompt.Pack(pack)
         },
         onPlusSheet = { plusOpen = true },
         onManage = { model.open(Screen.PLUS) },
         onCraft = { offer -> prompt = ShopPrompt.Craft(offer) },
+        onFinish = { item, price -> rubyPrompt(price, ShopPrompt.Fragments(item, price)) },
         onSet = { set -> setOpen = set.id },
         onScroll = ::scrollTo,
         onOdds = { oddsOpen = true },
@@ -351,12 +416,25 @@ private fun ShopPage(state: UiState, model: LauncherViewModel, modifier: Modifie
                         ShopWallet(shop, until, onTopUp = toPacks, onPlus = onPlus, modifier = Modifier.animateItem())
                     }
                 }
-                shopFeed(feed, shop, model, acts, wide, rubiesAside, look.nick.ifBlank { "Steve" })
+                if (state.festive != null) {
+                    slot(feed, "snowman") { ShopSnowman(shop.daily.data?.season?.endsAt, Modifier.animateItem()) }
+                }
+                shopFeed(feed, shop, model, acts, wide, rubiesAside, look.nick.ifBlank { "Steve" }, trend, onOffers = { gift = GiftWant.Offers() }, collections = collectionRails)
             }
         }
     }
 
-    ShopDialogs(prompt, shop, model, onDismiss = { prompt = null })
+    ShopDialogs(
+        prompt,
+        shop,
+        model,
+        onDismiss = { prompt = null },
+        onShort = { prompt = it },
+        onGift = { card, source -> gift = GiftWant.Item(card, source) },
+        onGiftOffers = { offers -> gift = offers },
+    )
+
+    gift?.let { want -> GiftFlow(want, state, model, onDone = { gift = null }, onShort = short) }
 
     if (plusOpen) {
         PlusSheet(shop, model, look, onDismiss = { plusOpen = false })
@@ -462,6 +540,8 @@ internal class ShopActs(
     val onPlusSheet: () -> Unit,
     val onManage: () -> Unit,
     val onCraft: (WorkshopOffer) -> Unit,
+    /** «Докупить» a started item: the rest of its fragments for rubies. */
+    val onFinish: (RubyItem, Long) -> Unit,
     val onSet: (ShopSet) -> Unit,
     val onScroll: (String) -> Unit,
     val onOdds: () -> Unit,
@@ -493,18 +573,24 @@ private fun LazyListScope.shopFeed(
     wide: Boolean,
     rubiesAside: @Composable RowScope.() -> Unit,
     nick: String,
+    trend: List<ShopCard>,
+    onOffers: () -> Unit,
+    collections: List<Pair<ShopCollection, List<ShopCard>>> = emptyList(),
 ) {
     val shopModel = model.shop
     val store = shop.store
     val day = store.data
     if (day == null) {
         slot(feed, "store-wait") {
-            if (store.error != null) {
+            // A retry keeps the old error until the answer: without the loader the tap looked dead.
+            if (store.error != null && !store.loading) {
                 MErrorCard(store.error, { shopModel.retry(ShopSection.STORE) }, Modifier.animateItem())
             } else {
-                Column(Modifier.animateItem(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    MSkeleton(height = 520.dp)
-                    MSkeleton(height = 300.dp)
+                Box(
+                    Modifier.animateItem().fillMaxWidth().heightIn(min = STORE_WAIT_HEIGHT),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MPixelLoader()
                 }
             }
         }
@@ -557,15 +643,35 @@ private fun LazyListScope.shopFeed(
     val night = day.nightMarket
     if (night != null && night.cards.isNotEmpty()) {
         slot(feed, "night-head") {
-            MSecHead(tr("Ночной рынок"), Modifier.animateItem(), aside = { SecClock(night.endsAt, refresh) })
+            MSecHead(nightTitle(night), Modifier.animateItem(), aside = { SecClock(night.endsAt, refresh) })
         }
-        slot(feed, "night-rail") { SaleRail(night.cards.map { it to ShopSource.NIGHT }, tr("Ночной рынок"), acts.sale, Modifier.animateItem()) }
+        slot(feed, "night-rail") { SaleRail(night.cards.map { it to ShopSource.NIGHT }, nightTitle(night), acts.sale, Modifier.animateItem()) }
+    }
+    if (trend.isNotEmpty()) {
+        slot(feed, "trend-head") { MSecHead(tr("В тренде"), Modifier.animateItem()) }
+        slot(feed, "trend-rail") { SaleRail(trend.map { it to ShopSource.WARDROBE }, tr("В тренде"), acts.sale, Modifier.animateItem()) }
+    }
+    for ((collection, cards) in collections) {
+        slot(feed, "coll-head-" + collection.id) {
+            MSecHead(collection.title, Modifier.animateItem(), aside = {
+                MBadge(tr("Коллекция"), millida.fgMuted, millida.surface2)
+                collection.to?.let { SecClock(it) {} }
+            })
+        }
+        if (collection.description.isNotBlank()) {
+            slot(feed, "coll-sub-" + collection.id) {
+                Text(collection.description, style = MillidaType.small, color = millida.fgSubtle, modifier = Modifier.animateItem())
+            }
+        }
+        slot(feed, "coll-rail-" + collection.id) { SaleRail(cards.map { it to ShopSource.WARDROBE }, collection.title, acts.sale, Modifier.animateItem()) }
     }
     val wishes = wishedCards(day)
     if (wishes.isNotEmpty()) {
         slot(feed, "wish-head") { MSecHead(tr("Хочу"), Modifier.animateItem(), icon = MIcons.heart) }
         slot(feed, "wish-rail") { SaleRail(wishes, tr("Хочу"), acts.sale, Modifier.animateItem()) }
     }
+    // Gifts sit after the wish rail: what waits to be opened is shown there.
+    slot(feed, "gifts") { GiftsBlock(shop, model, onOffers, Modifier.animateItem()) }
 
     val play = shop.play.data
     if (play != null && play.limit > 0) {
@@ -589,22 +695,9 @@ private fun LazyListScope.shopFeed(
         }
     }
 
-    shop.telegram?.let { telegram ->
-        slot(feed, "telegram") {
-            TelegramBlock(telegram, shop.isBusy("telegram"), onOpen = shopModel::openChecked, onClaim = shopModel::claimTelegram, modifier = Modifier.animateItem())
-        }
-    }
-    shop.discord?.let { discord ->
-        slot(feed, "discord") {
-            DiscordBlock(
-                discord,
-                busy = shop.isBusy("discord"),
-                linkBusy = shop.isBusy("discord-link"),
-                onLink = shopModel::linkDiscord,
-                onOpen = shopModel::openChecked,
-                onClaim = shopModel::claimDiscord,
-                modifier = Modifier.animateItem(),
-            )
+    if (shownTasks(shop).isNotEmpty()) {
+        slot(feed, "tasks") {
+            TasksBlock(shop, shopModel, modifier = Modifier.animateItem())
         }
     }
 
@@ -627,7 +720,7 @@ private fun LazyListScope.shopFeed(
     if (workshop != null && offers.isNotEmpty()) {
         slot(feed, "shards-head") { MSecHead(tr("За осколки"), Modifier.animateItem()) }
         slot(feed, "shards") {
-            ShardsGrid(offers, workshop.shards, columnsOf(SHARD_CELL, 6), shop::isBusy, acts.onCraft, Modifier.animateItem())
+            ShardsGrid(offers, workshop.shards, workshop.fragments, columnsOf(SHARD_CELL, 6), shop::isBusy, acts, Modifier.animateItem())
         }
     }
 
@@ -673,10 +766,21 @@ private fun LazyListScope.passFeed(feed: FeedIndex, shop: ShopState, model: Laun
                 onElapsed = { shopModel.retry(ShopSection.DAILY) },
                 modifier = Modifier.animateItem(),
                 extra = passExtra(shop, model),
+                streak = StreakActs(shopModel::restoreFire, shopModel::fireOutSeen, shopModel::markFireOutSeen),
             )
             daily.error != null -> MErrorCard(daily.error, { shopModel.retry(ShopSection.DAILY) }, Modifier.animateItem())
             else -> MSkeleton(height = 300.dp, modifier = Modifier.animateItem())
         }
+    }
+    val eventAchievements = shop.progress.data?.achievements.orEmpty().filter { it.group == "newyear" }
+    if (eventAchievements.isNotEmpty()) {
+        slot(feed, "ny-achievements") { EventAchievementsCard(eventAchievements, Modifier.animateItem()) }
+    }
+    slot(feed, "elf-letter") { ElfLetterCard(model = model.elfLetter, onOpen = { model.elfLetter.openSheet() }, modifier = Modifier.animateItem()) }
+    when (val weekly = shop.weekly.data) {
+        is WeeklyAny.Path -> slot(feed, "weekly") { WeeklyPathCard(weekly.path, weeklyActs(shop, model), Modifier.animateItem()) }
+        is WeeklyAny.Parcel -> slot(feed, "weekly") { WeeklyParcelCard(weekly.parcel, weeklyActs(shop, model), Modifier.animateItem()) }
+        else -> Unit
     }
     if (shop.pendingChests.isNotEmpty() || shop.chests.error != null) {
         slot(feed, "chests") {
@@ -708,16 +812,26 @@ internal fun passExtra(shop: ShopState, model: LauncherViewModel): PassExtra? {
 private fun ShardsGrid(
     offers: List<WorkshopOffer>,
     shards: Long,
+    started: List<WorkshopFragment>,
     columns: Int,
     isBusy: (String) -> Boolean,
-    onCraft: (WorkshopOffer) -> Unit,
+    acts: ShopActs,
     modifier: Modifier = Modifier,
 ) {
+    val progress = started.associateBy { it.item.code }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         offers.chunked(columns).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { offer ->
-                    ShardTile(offer, shards, isBusy("craft:" + offer.item.code), onCraft = { onCraft(offer) }, modifier = Modifier.weight(1f))
+                    ShardTile(
+                        offer,
+                        shards,
+                        isBusy("craft:" + offer.item.code),
+                        onCraft = { acts.onCraft(offer) },
+                        modifier = Modifier.weight(1f),
+                        progress = progress[offer.item.code],
+                        onFinish = acts.onFinish,
+                    )
                 }
                 repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
             }
@@ -726,7 +840,15 @@ private fun ShardsGrid(
 }
 
 @Composable
-internal fun ShardTile(offer: WorkshopOffer, shards: Long, busy: Boolean, onCraft: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ShardTile(
+    offer: WorkshopOffer,
+    shards: Long,
+    busy: Boolean,
+    onCraft: () -> Unit,
+    modifier: Modifier = Modifier,
+    progress: WorkshopFragment? = null,
+    onFinish: ((RubyItem, Long) -> Unit)? = null,
+) {
     val colors = millida
     val rarity = net.millida.launcher.ui.Rarity.of(offer.item.rarity)
     net.millida.launcher.ui.MRarityFrame(rarity = rarity, modifier = modifier, onClick = if (busy) null else onCraft, contentPadding = 10.dp) {
@@ -736,6 +858,20 @@ internal fun ShardTile(offer: WorkshopOffer, shards: Long, busy: Boolean, onCraf
             }
             Text(offer.item.name, style = MillidaType.small.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = colors.fg, maxLines = 1)
             PriceButton(offer.cost, 0, shards, busy, onClick = onCraft, shards = true)
+            // A started item shows its bar and can be finished for rubies (desktop 17.11.2026:
+            // «осколки списались, кигуруми нет» — the exchange gives half of the fragments).
+            if (progress != null && progress.need > 0 && progress.have > 0) {
+                FragBar(progress.have, progress.need, rarity, 0, Modifier.fillMaxWidth())
+                if (progress.have < progress.need && progress.topUp > 0 && onFinish != null) {
+                    MSecondaryButton(
+                        tr("Докупить") + " · " + groupDigits(progress.topUp),
+                        onClick = { onFinish(offer.item, progress.topUp) },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = MIcons.ruby,
+                        size = MButtonSize.Small,
+                    )
+                }
+            }
         }
     }
 }
@@ -747,9 +883,10 @@ private fun PlusSheet(shop: ShopState, model: LauncherViewModel, look: Character
         StatusCompare(look.nick.ifBlank { "Steve" }, look.skinUrl, look.slim)
         Spacer(Modifier.height(12.dp))
         val plan: @Composable (PlusTier, Modifier) -> Unit = { tier, planModifier ->
+            val plus = shop.plus.data
             PlanCard(
                 tier = tier,
-                price = plusPriceText(shop.plus.data, tier),
+                price = plusTermPriceText(plus, tier, shop.plusMonths),
                 waiting = model.shop.paymentWaiting(tier),
                 busy = shop.isBusy("plus"),
                 onBuy = {
@@ -757,6 +894,17 @@ private fun PlusSheet(shop: ShopState, model: LauncherViewModel, look: Character
                     onDismiss()
                 },
                 modifier = planModifier,
+                terms = plus?.termsOf(tier.name).orEmpty(),
+                months = shop.plusMonths,
+                onTerm = model.shop::pickPlusTerm,
+                onStripe = if (plus?.stripeOffered == true) {
+                    {
+                        model.shop.subscribePlus(tier, stripe = true)
+                        onDismiss()
+                    }
+                } else {
+                    null
+                },
             )
         }
         if (wide) {
@@ -789,6 +937,7 @@ private fun BuySheet(
     icon: MillidaIcon?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    extra: @Composable () -> Unit = {},
     art: @Composable BoxScope.() -> Unit,
 ) {
     val colors = millida
@@ -813,6 +962,7 @@ private fun BuySheet(
             textAlign = TextAlign.Center,
             maxLines = 2,
         )
+        extra()
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MPrimaryButton(confirm, onClick = onConfirm, modifier = Modifier.weight(1.6f), icon = icon, size = MButtonSize.Large)
@@ -822,7 +972,15 @@ private fun BuySheet(
 }
 
 @Composable
-private fun ShopDialogs(prompt: ShopPrompt?, shop: ShopState, model: LauncherViewModel, onDismiss: () -> Unit) {
+private fun ShopDialogs(
+    prompt: ShopPrompt?,
+    shop: ShopState,
+    model: LauncherViewModel,
+    onDismiss: () -> Unit,
+    onShort: (ShopPrompt) -> Unit,
+    onGift: (ShopCard, ShopSource) -> Unit,
+    onGiftOffers: (GiftWant.Offers) -> Unit,
+) {
     when (prompt) {
         null -> Unit
         is ShopPrompt.Buy -> {
@@ -837,6 +995,18 @@ private fun ShopDialogs(prompt: ShopPrompt?, shop: ShopState, model: LauncherVie
                     onDismiss()
                 },
                 onDismiss = onDismiss,
+                // Desktop «Подарить» on the item: the same card goes to a friend at the price the service quotes.
+                extra = {
+                    MTextButton(
+                        tr("Подарить"),
+                        onClick = {
+                            onDismiss()
+                            onGift(prompt.card, prompt.source)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = MIcons.gift,
+                    )
+                },
             ) {
                 PlayerShot(listOf(item), tone, Modifier.fillMaxSize()) { ItemArt(item, side = 160.dp) }
             }
@@ -845,15 +1015,47 @@ private fun ShopDialogs(prompt: ShopPrompt?, shop: ShopState, model: LauncherVie
             val packs = packsOf(shop).orEmpty()
             val (list, _) = sortPacks(packs.filterNot { it.oneTime })
             val art = if (prompt.pack.oneTime) STARTER_ART else packArtAt(list.indexOfFirst { it.code == prompt.pack.code }.coerceAtLeast(0), list.size)
+            LaunchedEffect(prompt.pack.code) { model.shop.packSheetOpened(prompt.pack) }
+            val promo = shop.packPromo?.takeIf { it.pack == prompt.pack.code }
+            val price = promo?.kopecks ?: prompt.pack.kopecks
             BuySheet(
                 name = "${groupDigits(prompt.pack.rubies)} ${rubyWord(prompt.pack.rubies)}",
-                confirm = rubles(prompt.pack.kopecks),
+                confirm = rubles(price),
                 icon = null,
                 onConfirm = {
-                    model.shop.buyPack(prompt.pack)
-                    onDismiss()
+                    // The discounted price decides the shortfall: a code can make an unaffordable pack affordable.
+                    val wallet = shop.walletKopecks
+                    val missing = if (wallet != null) price - wallet else 0L
+                    if (missing > 0) {
+                        onShort(ShopPrompt.PackShort(prompt.pack, (missing + 99) / 100 * 100))
+                    } else {
+                        model.shop.buyPack(prompt.pack)
+                        onDismiss()
+                    }
                 },
                 onDismiss = onDismiss,
+                extra = {
+                    PackPromoField(
+                        applied = promo,
+                        checking = shop.promoChecking,
+                        error = shop.promoError,
+                        onApply = { code -> model.shop.applyPackPromo(prompt.pack, code) },
+                        onEdit = model.shop::dismissPromoError,
+                        onRemove = model.shop::clearPackPromo,
+                    )
+                    // Desktop pack «Подарить»: the same pack to a friend, preselected in the rubies gift. One-time packs are not gifts.
+                    if (!prompt.pack.oneTime) {
+                        MTextButton(
+                            tr("Подарить"),
+                            onClick = {
+                                onDismiss()
+                                onGiftOffers(GiftWant.Offers(kind = "RUBIES", product = prompt.pack.code))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            icon = MIcons.gift,
+                        )
+                    }
+                },
             ) {
                 ShopAsset(art, 200.dp)
             }
@@ -896,7 +1098,7 @@ private fun ShopDialogs(prompt: ShopPrompt?, shop: ShopState, model: LauncherVie
             },
             confirm = tr("Докупить"),
             onConfirm = {
-                model.shop.completeFragments(prompt.item, celebrate = false)
+                model.shop.completeFragments(prompt.item, celebrate = false, price = prompt.price)
                 onDismiss()
             },
             onDismiss = onDismiss,
@@ -996,3 +1198,15 @@ private fun WalletShortDialog(text: String, onTopUp: () -> Unit, onDismiss: () -
         },
     )
 }
+
+/** 14.12–10.01 the night market is the New Year fair (contract 24.11, section 9). */
+internal fun nightTitle(night: net.millida.launcher.core.rubies.NightMarket): String =
+    if (night.theme == "fair") tr("Новогодняя ярмарка") else tr("Ночной рынок")
+
+internal fun weeklyActs(shop: ShopState, model: LauncherViewModel): WeeklyActs = WeeklyActs(
+    busy = shop.isBusy("weekly"),
+    onStep = model.shop::claimWeeklyStep,
+    onBoost = model.shop::boostWeekly,
+    onGold = model.shop::pickWeeklyGold,
+    onParcel = model.shop::claimWeekly,
+)

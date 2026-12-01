@@ -113,4 +113,29 @@ class MillidaLinksTest {
         assertEquals(60, MillidaLinks.linkName("я".repeat(200))?.length)
         assertNull("пустая подпись не показывается", MillidaLinks.linkName("  \n "))
     }
+
+    @Test
+    fun `ссылки сайта на экраны, чат, сборку и страницу пака`() {
+        assertEquals(MillidaLink.Screen("shop"), MillidaLinks.parse("millida://shop"))
+        assertEquals("старое имя магазина", MillidaLink.Screen("shop"), MillidaLinks.parse("millida://rubies"))
+        assertEquals(MillidaLink.Screen("plus"), MillidaLinks.parse("millida://plus"))
+        assertNull("у экрана нет пути", MillidaLinks.parse("millida://shop/x"))
+        assertEquals(MillidaLink.Install(section = "modpacks", slug = "skyblock"), MillidaLinks.parse("millida://open/skyblock"))
+        assertNull(MillidaLinks.parse("millida://open/../etc"))
+        assertEquals(MillidaLink.Chat("u_42"), MillidaLinks.parse("millida://chat/u_42"))
+        assertEquals(MillidaLink.Chat("u7"), MillidaLinks.parse("millida://chat?user=u7"))
+        assertNull(MillidaLinks.parse("millida://chat/a%20b"))
+        assertEquals(MillidaLink.Party("ABCD2345"), MillidaLinks.parse("millida://party/abcd-2345"))
+        assertNull("кривой код пати", MillidaLinks.parse("millida://party/ABC"))
+    }
+
+    @Test
+    fun `build открывает новую сборку с заполненными полями`() {
+        assertEquals(
+            MillidaLink.NewBuild("1.20.1", "fabric", "Моя сборка"),
+            MillidaLinks.parse("millida://build?version=1.20.1&loader=Fabric&name=%D0%9C%D0%BE%D1%8F%20%D1%81%D0%B1%D0%BE%D1%80%D0%BA%D0%B0"),
+        )
+        assertEquals("кривые поля отбрасываются, ссылка остаётся", MillidaLink.NewBuild(null, null, null), MillidaLinks.parse("millida://build?version=../x&loader=liteloader"))
+        assertEquals(null, MillidaLinks.parse("millida://build/extra"))
+    }
 }

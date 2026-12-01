@@ -16,11 +16,25 @@ data class GameEnd(val ok: Boolean, val code: String) {
          * [crashReported] covers the interceptor's fallback, which knows that the game
          * left but not with which code and says 0 for every exit.
          */
-        fun of(code: Int, signal: Boolean, crashReported: Boolean): GameEnd = GameEnd(
-            ok = !signal && code == 0 && !crashReported,
+        fun of(code: Int, signal: Boolean, crashReported: Boolean, shutdownWatchdog: Boolean = false): GameEnd = GameEnd(
+            ok = !signal && (shutdownWatchdog || (code == 0 && !crashReported)),
             code = if (signal) "signal_$code" else "exit_$code",
         )
     }
+}
+
+/**
+ * Minecraft 26.2 stops a client whose shutdown drags on with `Watchdog (Client shutdown from post-main)`
+ * and exit code -8. On a slow phone saving the world takes longer than the watchdog allows; the game was
+ * already closing, so this is the end of a session, not a crash (446 "crashes" from 272 players in 3 days,
+ * every one after the first frame, all on 26.2).
+ */
+object ShutdownWatchdog {
+    const val EXIT_CODE = -8
+
+    fun matches(code: Int, signal: Boolean, drewFrames: Boolean, crashReport: String): Boolean =
+        code == EXIT_CODE && !signal && drewFrames &&
+            (crashReport.isBlank() || crashReport.contains("shutdown", ignoreCase = true))
 }
 
 object ExitHook {

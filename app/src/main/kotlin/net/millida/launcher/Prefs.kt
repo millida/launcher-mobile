@@ -27,6 +27,48 @@ class Prefs(private val context: Context) {
         get() = store.getString(KEY_RENDERER, "").orEmpty()
         set(value) = store.edit().putString(KEY_RENDERER, value).apply()
 
+    /** Swear words in other people's messages are masked unless the player turned it off. */
+    var chatFilter: Boolean
+        get() = store.getBoolean(KEY_CHAT_FILTER, true)
+        set(value) = store.edit().putBoolean(KEY_CHAT_FILTER, value).apply()
+
+    /** The chat rules were accepted once, before the first message. */
+    var chatRulesAccepted: Boolean
+        get() = store.getBoolean(KEY_CHAT_RULES, false)
+        set(value) = store.edit().putBoolean(KEY_CHAT_RULES, value).apply()
+
+    /** Text size on top of the system's, percent: 100, 115, 130 or 150. */
+    var textScale: Int
+        get() = store.getInt(KEY_TEXT_SCALE, 100).takeIf { it in TEXT_SCALES } ?: 100
+        set(value) = store.edit().putInt(KEY_TEXT_SCALE, value).apply()
+
+    var highContrast: Boolean
+        get() = store.getBoolean(KEY_CONTRAST, false)
+        set(value) = store.edit().putBoolean(KEY_CONTRAST, value).apply()
+
+    /** The end of the festive season the service confirmed; the theme keeps going offline until then. */
+    var festiveUntil: Long
+        get() = store.getLong(KEY_FESTIVE_UNTIL, 0L)
+        set(value) = store.edit().putLong(KEY_FESTIVE_UNTIL, value).apply()
+
+    /** Which build was made from which server's FTB or uploaded pack, and at which revision. */
+    var serverPackBuilds: String
+        get() = store.getString(KEY_SERVER_PACK_BUILDS, "").orEmpty()
+        set(value) = store.edit().putString(KEY_SERVER_PACK_BUILDS, value).apply()
+
+    var festiveSnow: Boolean
+        get() = store.getBoolean(KEY_FESTIVE_SNOW, true)
+        set(value) = store.edit().putBoolean(KEY_FESTIVE_SNOW, value).apply()
+
+    var festiveMusic: Boolean
+        get() = store.getBoolean(KEY_FESTIVE_MUSIC, true)
+        set(value) = store.edit().putBoolean(KEY_FESTIVE_MUSIC, value).apply()
+
+    /** The number of mods the player picked for Milli's builds; 0 until asked once. */
+    var milliSize: Int
+        get() = store.getInt(KEY_MILLI_SIZE, 0)
+        set(value) = store.edit().putInt(KEY_MILLI_SIZE, value).apply()
+
     var lookSensitivity: Float
         get() = store.getFloat(KEY_SENSITIVITY, 1.0f)
         set(value) = store.edit().putFloat(KEY_SENSITIVITY, value).apply()
@@ -45,6 +87,11 @@ class Prefs(private val context: Context) {
         get() = if (BuildConfig.TEST_HOOKS) store.getString(KEY_WINDOW_LAYER, LAYER_PACK) ?: LAYER_PACK else LAYER_PACK
         set(value) = store.edit().putString(KEY_WINDOW_LAYER, value).apply()
 
+    /** The lite mode of a weak phone: null while the player has not answered, then the phone decides. */
+    var liteMode: Boolean?
+        get() = if (store.contains(KEY_LITE_MODE)) store.getBoolean(KEY_LITE_MODE, false) else null
+        set(value) = store.edit().apply { if (value == null) remove(KEY_LITE_MODE) else putBoolean(KEY_LITE_MODE, value) }.apply()
+
     var safeGraphics: Boolean
         get() = store.getBoolean(KEY_SAFE_GRAPHICS, true)
         set(value) = store.edit().putBoolean(KEY_SAFE_GRAPHICS, value).apply()
@@ -53,6 +100,11 @@ class Prefs(private val context: Context) {
     var remoteUi: Boolean
         get() = store.getBoolean(KEY_REMOTE_UI, true)
         set(value) = store.edit().putBoolean(KEY_REMOTE_UI, value).apply()
+
+    /** «Тестирование»: the player takes beta builds before everyone else. Off by default. */
+    var testing: Boolean
+        get() = store.getBoolean(KEY_TESTING, false)
+        set(value) = store.edit().putBoolean(KEY_TESTING, value).apply()
 
     var activeAccountId: String
         get() = store.getString(KEY_ACTIVE_ACCOUNT, "").orEmpty()
@@ -175,6 +227,11 @@ class Prefs(private val context: Context) {
     var lobbySkinSeen: Boolean
         get() = store.getBoolean(KEY_LOBBY_SKIN_SEEN, false)
         set(value) = store.edit().putBoolean(KEY_LOBBY_SKIN_SEEN, value).apply()
+
+    /** The one-line «buttons can be moved» hint was shown in a running game once. */
+    var controlsHintSeen: Boolean
+        get() = store.getBoolean(KEY_CONTROLS_HINT_SEEN, false)
+        set(value) = store.edit().putBoolean(KEY_CONTROLS_HINT_SEEN, value).apply()
 
     /** Own picture behind the build list, the way the desktop launcher allows. */
     var wallpaperPath: String
@@ -394,12 +451,24 @@ class Prefs(private val context: Context) {
         private const val KEY_TOUCH_WITH_KEYBOARD = "touch-controls-with-keyboard"
         private const val KEY_RENDERER = "renderer"
         private const val KEY_SENSITIVITY = "sensitivity"
+        private const val KEY_MILLI_SIZE = "milli-size"
+        private const val KEY_SERVER_PACK_BUILDS = "server-pack-builds"
+        private const val KEY_FESTIVE_UNTIL = "festive-until"
+        private const val KEY_FESTIVE_SNOW = "festive-snow"
+        private const val KEY_FESTIVE_MUSIC = "festive-music"
+        private const val KEY_TEXT_SCALE = "text-scale"
+        private const val KEY_CONTRAST = "high-contrast"
+        val TEXT_SCALES = listOf(100, 115, 130, 150)
+        private const val KEY_CHAT_FILTER = "chat-filter"
+        private const val KEY_CHAT_RULES = "chat-rules-v1"
         private const val KEY_MEMORY = "memory-mb"
         private const val KEY_ACTIVE_ACCOUNT = "active-account"
         private const val KEY_ACTIVE_PROFILE = "active-profile"
         private const val KEY_WINDOW_LAYER = "window-layer"
         const val KEY_SAFE_GRAPHICS = "safe_graphics"
+        private const val KEY_LITE_MODE = "lite_mode"
         const val KEY_REMOTE_UI = "remote_ui"
+        const val KEY_TESTING = "testing_channel"
         const val LAYER_PACK = "pack"
         const val LAYER_OWN = "own"
         private const val KEY_ONBOARDING = "onboarding-done"
@@ -414,6 +483,7 @@ class Prefs(private val context: Context) {
         private const val KEY_RUNTIME_FETCH_RETRY_AT = "runtime-fetch-retry-at"
         private const val KEY_MISSING_MODS_DECLINED = "missing-mods-declined"
         private const val KEY_LOBBY_SKIN_SEEN = "lobby-skin-seen"
+        private const val KEY_CONTROLS_HINT_SEEN = "controls-hint-seen"
         private const val KEY_WALLPAPER = "wallpaper"
         private const val KEY_LIVE_WALLPAPER = "live-wallpaper"
         private const val KEY_WALLPAPER_MOTION = "wallpaper-motion"

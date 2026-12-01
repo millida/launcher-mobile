@@ -43,3 +43,19 @@ fun LowMemoryPlayDialog(notice: LowMemoryNotice, onPlay: () -> Unit, onCancel: (
         danger = false,
     )
 }
+
+/** One line before a big pack starts on a weak phone; the answer is kept, the switch lives in the settings. */
+@Composable
+fun LiteModeOfferDialog(onEnable: () -> Unit, onKeep: () -> Unit, onCancel: () -> Unit) {
+    MDialog(
+        title = tr("Мало памяти"),
+        onDismiss = onCancel,
+        body = {
+            Text(tr("Для этого телефона мало памяти: включить лёгкий режим?"), style = MillidaType.body, color = millida.fgMuted)
+        },
+        actions = {
+            MPrimaryButton(tr("Включить"), onClick = onEnable)
+            MPrimaryButton(tr("Играть как есть"), onClick = onKeep)
+        },
+    )
+}

@@ -68,6 +68,8 @@ class MemoryTuningTest {
         assertEquals(1_036, MemoryTuning.autoHeapCapMb(3_700))
         assertEquals(2_048, MemoryTuning.autoHeapCapMb(24_576))
         assertEquals(2_048, MemoryTuning.autoHeapCapMb(0))
+        assertEquals(768, MemoryTuning.autoHeapCapMb(1_900))
+        assertEquals(768, MemoryTuning.autoHeapCapMb(2_400))
     }
 
     @Test
@@ -185,6 +187,46 @@ class MemoryTuningTest {
             Case(4_096, 0, 4_096, "память телефона неизвестна"),
         ).forEach { case ->
             assertEquals(case.why, case.want, MemoryTuning.fitSmallPhone(case.heapMb, case.totalMb))
+        }
+    }
+
+    @Test
+    fun `лёгкий режим предлагается слабому телефону с большой сборкой`() {
+        data class Case(val totalMb: Int, val mods: Int, val offer: Boolean, val byDefault: Boolean, val why: String)
+
+        listOf(
+            Case(1_900, 30, true, true, "2 ГБ и 30 модов: система забирала игру в 15% запусков"),
+            Case(3_700, 20, true, false, "4 ГБ ровно на пороге числа модов — предложение, но не по умолчанию"),
+            Case(3_700, 19, false, false, "4 ГБ и мало модов — не пугаем"),
+            Case(4_607, 60, true, false, "верх слабых телефонов"),
+            Case(4_608, 60, false, false, "6 ГБ и больше: 3,8% и ниже — не слабый"),
+            Case(0, 60, false, false, "неизвестная память — ни предложения, ни режима"),
+        ).forEach { case ->
+            assertEquals(case.why, case.offer, MemoryTuning.liteOffer(DeviceMemory(case.totalMb, 1_000), case.mods))
+            assertEquals(case.why, case.byDefault, MemoryTuning.liteByDefault(case.totalMb))
+        }
+    }
+
+    @Test
+    fun `дальность лёгкого режима падает вместе с памятью`() {
+        assertEquals(4, MemoryTuning.liteDistance(1_900))
+        assertEquals(5, MemoryTuning.liteDistance(3_700))
+    }
+
+    // Замеры на Redmi A3x 01.12.2026: каждая из этих полных сборок останавливала игру на 1–3 с.
+    @Test
+    fun `флаги против долгих пауз сборщика`() {
+        data class Case(val javaMajor: Int, val sweeper: Boolean, val why: String)
+        listOf(
+            Case(25, true, "Java 25 из рантайма: порог кэша кода поднимается"),
+            Case(17, true, "Java 17 знает SweeperThreshold"),
+            Case(8, false, "Java 8 не знает SweeperThreshold и не запустилась бы"),
+            Case(0, false, "версия Java неизвестна: только флаги, которые есть везде"),
+        ).forEach { case ->
+            val flags = MemoryTuning.pauseFlags(case.javaMajor)
+            assertTrue(case.why, "-XX:MetaspaceSize=192M" in flags)
+            assertTrue(case.why, "-XX:+DisableExplicitGC" in flags)
+            assertEquals(case.why, case.sweeper, "-XX:SweeperThreshold=50" in flags)
         }
     }
 }

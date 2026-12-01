@@ -102,6 +102,12 @@ internal fun AccountSettingsSection(state: UiState, model: LauncherViewModel, mo
         Spacer(Modifier.height(10.dp))
         MDivider()
         MSwitchRow(
+            if (state.chatFilter) tr("Фильтр мата включён") else tr("Фильтр мата выключен"),
+            null,
+            state.chatFilter,
+            model::setChatFilter,
+        )
+        MSwitchRow(
             tr("Статистика использования"),
             tr("Версия, железо, вылеты, нажатия. Без паролей и файлов"),
             support.anonymousStats,

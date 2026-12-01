@@ -94,6 +94,7 @@ class GameRunner(
         jvmArgs += "-Dmillida.renderer=${runtime.renderer.id}"
         bridgeLibrary?.let { jvmArgs += "-Dmillida.bridge.lib=${it.absolutePath}" }
         jvmArgs += MemoryTuning.gcFlags(heapMb)
+        jvmArgs += MemoryTuning.pauseFlags(runtime.javaMajor)
         jvmArgs += spec.jvmArgs.filterNot { it.startsWith("-Djava.class.path") }
 
         started.set(true)

@@ -120,7 +120,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> Log.i("millida", "обновление установлено")
             PackageInstaller.STATUS_FAILURE_ABORTED ->
-                SelfInstallEvents.post(tr("Установка отменена"), false)
+                SelfInstallEvents.post(UpdatePolicy.abortedText(Build.MANUFACTURER), UpdatePolicy.abortedIsError(Build.MANUFACTURER))
             else -> {
                 val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
                 Log.w("millida", "установка обновления: статус $status, $why")

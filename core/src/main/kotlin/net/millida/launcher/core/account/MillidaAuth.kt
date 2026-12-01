@@ -20,8 +20,10 @@ import kotlinx.serialization.json.put
 import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.mojang.MojangJson
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.Base64
@@ -31,6 +33,9 @@ const val MILLIDA_API = "https://api.millida.net/v2"
 const val MILLIDA_YGGDRASIL = "$MILLIDA_API/yggdrasil"
 
 class Unauthorized(message: String = tr("сессия Millida недействительна")) : IOException(message)
+
+/** A refusal with its HTTP status and the service's machine `code` («FINAL_ITEM»), when it sent one. */
+class MillidaRefusal(message: String, val status: Int, val code: String?) : IOException(message)
 
 /** The server's final word on a sign-in code: asking again cannot change it. */
 class LoginRefused(message: String) : IOException(message)
@@ -277,18 +282,22 @@ class MillidaAuth(
      * For endpoints that also take guests. A signed-in player goes with the
      * session so the request is theirs; a dead session falls back to a guest
      * request instead of losing it. [withSession] false never sends it.
+     * [callTimeoutMs] caps the request itself (OkHttp's call timeout): a coroutine
+     * timeout around a blocking call does not stop it. A capped call skips the early
+     * refresh, which has no cap of its own; an expired token then goes as a guest.
      */
     suspend fun publicCall(
         path: String,
         method: String,
         payload: JsonObject?,
         withSession: Boolean = true,
+        callTimeoutMs: Long = 0L,
     ): JsonElement {
         if (withSession && signedIn()) {
             // A guest-friendly endpoint takes an expired token as no token and never answers 401,
             // so the refresh a 401 would trigger has to happen before the call.
             // A failed early refresh is not fatal here: the call below still goes out, as a guest if it must.
-            vault.read(KEY_ACCESS)?.takeIf { expiresSoon(it) }?.let { stale ->
+            vault.read(KEY_ACCESS)?.takeIf { callTimeoutMs <= 0L && expiresSoon(it) }?.let { stale ->
                 try {
                     refresh(stale)
                 } catch (unreachable: IOException) {
@@ -296,13 +305,27 @@ class MillidaAuth(
                 }
             }
             val member = try {
-                authorizedElement(path, method, payload)
+                authorizedElement(path, method, payload, callTimeoutMs)
             } catch (expired: Unauthorized) {
                 null
             }
             if (member != null) return member
         }
-        return call(path, method, payload, null)
+        return call(path, method, payload, null, callTimeoutMs)
+    }
+
+    /** The signed-in Millida user, read from the access token's `sub`; null when signed out or unreadable. */
+    fun userId(): String? {
+        val token = vault.read(KEY_ACCESS)?.takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            val claims = token.split('.').getOrNull(1) ?: return null
+            val json = MojangJson.parseToJsonElement(String(Base64.getUrlDecoder().decode(claims), Charsets.UTF_8)).jsonObject
+            listOf("sub", "id", "userId").firstNotNullOfOrNull { key ->
+                (json[key] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+            }
+        } catch (malformed: IllegalArgumentException) {
+            null
+        }
     }
 
     private fun expiresSoon(token: String): Boolean = try {
@@ -351,7 +374,28 @@ class MillidaAuth(
         payload: JsonObject?,
         token: String?,
         callTimeoutMs: Long = 0L,
-    ): JsonElement = exchange(path, method, payload, token, callTimeoutMs).first
+        form: RequestBody? = null,
+    ): JsonElement = exchange(path, method, payload, token, callTimeoutMs, form).first
+
+    /**
+     * A file the service takes as multipart (desktop millida_upload_auth): the
+     * file goes as `file`, [fields] as text parts. A 401 is renewed once: the
+     * service refuses before storing anything, so nothing is sent twice.
+     */
+    suspend fun authorizedUpload(path: String, fileName: String, mime: String, bytes: ByteArray, fields: Map<String, String>): JsonElement {
+        val token = vault.read(KEY_ACCESS) ?: throw Unauthorized(tr("вход в Millida не выполнен"))
+        fun form(): RequestBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .apply { fields.forEach { (key, value) -> addFormDataPart(key, value) } }
+            .addFormDataPart("file", fileName, bytes.toRequestBody(mime.toMediaType()))
+            .build()
+        return try {
+            call(path, "POST", null, token, form = form())
+        } catch (unauthorized: Unauthorized) {
+            val fresh = refresh(token) ?: throw unauthorized
+            call(path, "POST", null, fresh, form = form())
+        }
+    }
 
     /** The answer together with its Set-Cookie lines. */
     private suspend fun exchange(
@@ -360,9 +404,10 @@ class MillidaAuth(
         payload: JsonObject?,
         token: String?,
         callTimeoutMs: Long = 0L,
+        form: RequestBody? = null,
     ): Pair<JsonElement, List<String>> = withContext(Dispatchers.IO) {
         if (!path.startsWith("/") || path.contains("..")) throw IOException(tr("недопустимый путь запроса"))
-        val body = payload?.let {
+        val body = form ?: payload?.let {
             MojangJson.encodeToString(JsonObject.serializer(), it).toRequestBody(JSON)
         }
         val request = Request.Builder()
@@ -383,7 +428,7 @@ class MillidaAuth(
                 )
             }
             if (!response.isSuccessful) {
-                throw IOException(errorMessage(text) ?: tr("сервер ответил {code}", response.code))
+                throw MillidaRefusal(errorMessage(text) ?: tr("сервер ответил {code}", response.code), response.code, errorCode(text))
             }
             val cookies = response.headers("Set-Cookie")
             (if (text.isBlank()) buildJsonObject { } else parseBody(text)) to cookies
@@ -398,6 +443,12 @@ class MillidaAuth(
 
     private fun JsonElement.asObject(): JsonObject =
         this as? JsonObject ?: throw IOException(tr("сервер вернул не тот ответ, что ожидался"))
+
+    private fun errorCode(text: String): String? = try {
+        (MojangJson.parseToJsonElement(text).jsonObject["code"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+    } catch (ignored: Exception) {
+        null
+    }
 
     private fun errorMessage(text: String): String? = try {
         val json = MojangJson.parseToJsonElement(text).jsonObject

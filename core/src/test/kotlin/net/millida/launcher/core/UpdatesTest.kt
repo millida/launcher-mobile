@@ -11,6 +11,7 @@ import net.millida.launcher.core.update.UpdateManifest
 import net.millida.launcher.core.update.UpdateRelease
 import net.millida.launcher.core.update.UpdateVerdict
 import net.millida.launcher.core.update.WhatsNewGate
+import net.millida.launcher.core.update.pickChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -184,6 +185,7 @@ class UpdatesTest {
             val actual = when (verdict) {
                 is UpdateVerdict.Available -> "available"
                 UpdateVerdict.UpToDate -> "uptodate"
+                UpdateVerdict.Unconfirmed -> "unconfirmed"
                 is UpdateVerdict.Rejected -> "rejected"
             }
             assertEquals("${case.what}: ${case.why}", case.expect, actual)
@@ -194,6 +196,58 @@ class UpdatesTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `сохранённый манифест без связи не выдаётся за проверку`() {
+        data class Case(val what: String, val manifest: UpdateManifest, val fromCache: Boolean, val expect: String, val why: String)
+
+        val cases = listOf(
+            Case("свежий, та же сборка", manifest(versionCode = 130), false, "uptodate", "канал ответил — «последняя версия» правда"),
+            Case(
+                "из кэша, та же сборка",
+                manifest(versionCode = 130),
+                true,
+                "unconfirmed",
+                "1.10.4 без сети писал «последняя», а на раздаче лежала 1.10.12",
+            ),
+            Case("из кэша, сборка старее", manifest(versionCode = 120), true, "unconfirmed", "старый кэш не доказывает, что новее нет"),
+            Case("из кэша, сборка новее", manifest(), true, "available", "о найденном обновлении сказать можно и по кэшу"),
+            Case("из кэша, битый манифест", manifest(sha256 = ""), true, "rejected", "отказ по содержимому не зависит от источника"),
+        )
+
+        for (case in cases) {
+            val actual = when (UpdateCheck.decide(case.manifest, 130, 34, fromCache = case.fromCache)) {
+                is UpdateVerdict.Available -> "available"
+                UpdateVerdict.UpToDate -> "uptodate"
+                UpdateVerdict.Unconfirmed -> "unconfirmed"
+                is UpdateVerdict.Rejected -> "rejected"
+            }
+            assertEquals("${case.what}: ${case.why}", case.expect, actual)
+        }
+    }
+
+    @Test
+    fun `канал не ответил — манифест берётся из кэша с пометкой`() {
+        val layout = GameLayout(temp.newFolder("offline")).also { it.ensure() }
+        File(layout.caches, "update-manifest.json").writeText(
+            """{"version":"1.3.0","platforms":{"android":{"versionCode":130,
+            "url":"https://launcher-storage.millida.net/a.apk","size":12,"sha256":"$HASH"}}}""",
+        )
+        val offline = Downloader(
+            okhttp3.OkHttpClient.Builder().connectTimeout(500, java.util.concurrent.TimeUnit.MILLISECONDS).build(),
+            attempts = 1,
+            mirrorOf = { null },
+        )
+        val client = UpdateClient(layout, offline, manifestUrl = "http://127.0.0.1:9/latest.json")
+
+        val channel = runBlocking { client.read() }
+        assertTrue("без связи манифест обязан прийти с пометкой кэша", channel.fromCache)
+        assertEquals(
+            "кэш с той же сборкой не повод писать «последняя версия»",
+            UpdateVerdict.Unconfirmed,
+            runBlocking { client.check(130, 34) },
+        )
     }
 
     @Test
@@ -453,6 +507,17 @@ class UpdatesTest {
         private const val HASH = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
         private const val WRONG_HASH = "0000000000000000000000000000000000000000000000000000000000000000"
     }
+
+    @Test
+    fun `канал тестирования берёт бету, только если она новее стабильной`() {
+        val stable = manifest(version = "1.10.12", versionCode = 1074)
+        val newerBeta = manifest(version = "1.10.13", versionCode = 1080)
+        val olderBeta = manifest(version = "1.10.11", versionCode = 1070)
+        assertEquals(newerBeta, pickChannel(stable, newerBeta))
+        assertEquals("после выпуска беты всем тестер получает стабильную", stable, pickChannel(stable, olderBeta))
+        assertEquals("бета ещё не выходила — beta.json нет", stable, pickChannel(stable, null))
+        assertEquals("в бете нет сборки под Android", stable, pickChannel(stable, manifest(versionCode = 9999, platform = "ios")))
+    }
 }
 
 class UpdatePolicyTest {
@@ -514,5 +579,30 @@ class UpdatePolicyTest {
             "фоновая загрузка не открывает окно подтверждения сама — оно выскочило бы поверх того, чем игрок занят",
             p.startsInstall(manual = false, silent = false),
         )
+    }
+
+    @Test
+    fun `после разрешения в настройках установка продолжается без второго нажатия`() {
+        data class Case(val sent: Boolean, val canInstall: Boolean, val expect: Boolean, val why: String)
+
+        val cases = listOf(
+            Case(true, true, true, "Redmi A3x: включил разрешение и вернулся — диалог «Вышло обновление» второй раз не нужен"),
+            Case(true, false, false, "вернулся, не включив разрешение — ставить всё равно нечем"),
+            Case(false, true, false, "в настройки его не отправляли — возврат в лаунчер не повод открывать установку"),
+            Case(false, false, false, "ни просьбы, ни разрешения"),
+        )
+        val p = net.millida.launcher.core.update.UpdatePolicy
+        for (case in cases) {
+            assertEquals(case.why, case.expect, p.resumesInstall(case.sent, case.canInstall))
+        }
+    }
+
+    @Test
+    fun `на Samsung отменённая установка подсказывает автоблокировщик`() {
+        val p = net.millida.launcher.core.update.UpdatePolicy
+        assertTrue("Samsung: игрок узнаёт, какой переключатель держит установку", p.abortedText("samsung").contains("Автоблокировщик"))
+        assertTrue("производитель приходит в любом регистре", p.abortedIsError("Samsung"))
+        assertEquals("остальные телефоны видят прежнее", "Установка отменена", p.abortedText("Xiaomi"))
+        assertFalse("у остальных отмена — решение игрока, не ошибка", p.abortedIsError("Xiaomi"))
     }
 }

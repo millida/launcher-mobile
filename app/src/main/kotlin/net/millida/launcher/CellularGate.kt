@@ -60,7 +60,8 @@ class CellularGate(private val context: Context) : PackDownloadGate {
 
     private fun manager(): ConnectivityManager? = context.getSystemService(ConnectivityManager::class.java)
 
-    private fun metered(): Boolean = manager()?.isActiveNetworkMetered ?: false
+    /** A mobile or otherwise metered network: the background never spends it on a pack. */
+    fun metered(): Boolean = manager()?.isActiveNetworkMetered ?: false
 
     /** False when the network cannot be watched: the install stops rather than spend mobile data. */
     private suspend fun awaitUnmetered(): Boolean {

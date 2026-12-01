@@ -18,6 +18,8 @@ data class ProjectMeta(
     val projectId: String,
     val slug: String,
     val title: String,
+    /** The Modrinth project type: mod, resourcepack, shader, datapack, modpack. Blank when the catalogue did not say. */
+    val projectType: String = "",
 ) {
     fun names(): Array<String> = arrayOf(projectId, slug, title)
 }
@@ -51,7 +53,7 @@ class CatalogLookup(
         val body = fetch("$apiBase/project/$projectId")
         val meta = body?.let {
             runCatching { MojangJson.decodeFromString(ProjectResponse.serializer(), it) }.getOrNull()
-        }?.let { ProjectMeta(it.id.ifBlank { projectId }, it.slug, it.title) }
+        }?.let { ProjectMeta(it.id.ifBlank { projectId }, it.slug, it.title, it.projectType) }
         projects[projectId] = meta
         return meta
     }
@@ -79,5 +81,6 @@ class CatalogLookup(
         val id: String = "",
         val slug: String = "",
         val title: String = "",
+        @SerialName("project_type") val projectType: String = "",
     )
 }

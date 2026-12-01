@@ -8,17 +8,21 @@ import net.millida.launcher.core.account.MemoryVault
 import net.millida.launcher.core.account.MillidaAuth
 import net.millida.launcher.core.rubies.CreatorClient
 import net.millida.launcher.core.rubies.PackQuest
+import net.millida.launcher.core.rubies.PlusStatus
+import net.millida.launcher.core.rubies.PlusTerm
 import net.millida.launcher.core.rubies.QuestState
 import net.millida.launcher.core.rubies.RubiesClient
 import net.millida.launcher.core.rubies.WeeklyAny
 import net.millida.launcher.core.rubies.WelcomeGift
 import net.millida.launcher.core.rubies.RubyItem
+import net.millida.launcher.core.rubies.ShopSource
 import net.millida.launcher.core.rubies.creatorErrorText
 import net.millida.launcher.core.rubies.isMissingRoute
 import net.millida.launcher.core.rubies.normalizeCreatorCode
 import net.millida.launcher.core.rubies.questProgress
 import net.millida.launcher.core.rubies.questState
 import net.millida.launcher.core.rubies.questsOf
+import net.millida.launcher.core.rubies.chestItemCode
 import net.millida.launcher.core.rubies.weeklyOf
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -45,6 +49,12 @@ import org.junit.Test
  * | подарок новичку: выдан / повтор / без вещи            | праздник только на свежую выдачу                            |
  * | 404 без текста / «Cannot POST» / «Код не найден»      | нет адреса → «скоро», есть служба → «Код не найден»/текст   |
  * | покупка рентгена, докупка фрагментов, звёзд, задание  | ровно один POST с телом ПК, путь закодирован                |
+ * | покупка и докупка с ценой, что видел игрок            | `expect` в теле; цена 0 или нет — поля нет                  |
+ * | цены гардероба пачками по 40                          | null/0/строка — не продаётся                                |
+ * | промокод: « sale10 » / пустой / цена 0 / покупка с ним | SALE10 в теле / без запроса / отказ / promo в теле пакета |
+ * | PLUS: срок 3 мес / зарубежная карта / месяц            | months / gateway=stripe без months / только tier |
+ * | сроки: нет 1 мес / нет длинных / кошелёк / мусор        | пусто — платится помесячно                       |
+ * | код расцветки: голый + имя / уже с ~ / без имени      | CODE~имя / как есть / как есть                              |
  */
 class RubiesEconomyTest {
 
@@ -233,5 +243,114 @@ class RubiesEconomyTest {
         assertEquals("POST", post.method)
         assertTrue("код уходит обрезанным и заглавным", post.body.readUtf8().contains("\"code\":\"MILLI\""))
         assertEquals("сундук за первый код", "RARE", answer.bonus?.tier)
+    }
+
+    @Test
+    fun `покупка и докупка несут цену, что видел игрок`() = runBlocking {
+        reply("""{"balance":10,"granted":[]}""")
+        reply("""{"balance":10,"granted":[]}""")
+        reply("""{"balance":10,"price":90,"granted":[]}""")
+        val client = RubiesClient(auth())
+
+        client.buy("CAP", ShopSource.WARDROBE, 300)
+        client.buy("CAP", ShopSource.WARDROBE, 0)
+        client.completeFragments("HALO~gold", 90)
+
+        val priced = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("цена с плитки уходит в expect", "300", priced["expect"]?.jsonPrimitive?.content)
+        val zero = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("ноль, проскочивший до покупки, тоже уходит: служба откажет, а не спишет другую сумму", "0", zero["expect"]?.jsonPrimitive?.content)
+        val top = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("докупка — цена из окна подтверждения", "90", top["expect"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `цены гардероба спрашиваются у службы пачками`() = runBlocking {
+        val codes = (1..41).map { "C$it" } + "CAPE~red"
+        reply("""{"prices":{"C1":120,"C2":null,"C3":0,"C4":"50","C5":99.0}}""")
+        reply("""{"prices":{"C41":70,"CAPE~red":300}}""")
+
+        val prices = RubiesClient(auth()).quoteWardrobe(codes + "C1" + "")
+
+        val first = server.takeRequest().path.orEmpty()
+        assertTrue(first, first.startsWith("/v2/rubies/shop/quote?source=wardrobe&codes=C1,C2,"))
+        assertEquals("в одной пачке не больше 40 кодов", 40, first.substringAfter("codes=").split(',').size)
+        val second = server.takeRequest().path.orEmpty()
+        assertTrue("расцветка закодирована: $second", second.endsWith("codes=C41,CAPE%7Ered"))
+        assertEquals("повтор и пустой код не спрашиваем", 2, server.requestCount)
+        assertEquals(120L, prices["C1"])
+        assertNull("снята с продажи", prices["C2"])
+        assertNull("цена 0 — сбой, не продаём", prices["C3"])
+        assertNull("строка вместо числа — не цена", prices["C4"])
+        assertEquals(99L, prices["C5"])
+        assertNull("служба промолчала", prices["C6"])
+        assertEquals(300L, prices["CAPE~red"])
+    }
+
+    @Test
+    fun `код расцветки без двойного суффикса`() {
+        assertEquals("CAPE~red", chestItemCode("CAPE", "red"))
+        assertEquals("служба уже прислала расцветку", "CAPE~red", chestItemCode("CAPE~red", "red"))
+        assertEquals("CAPE", chestItemCode("CAPE", null))
+        assertEquals("CAPE", chestItemCode("CAPE", " "))
+    }
+
+    @Test
+    fun `промокод пакета считает служба, покупка несёт код`() = runBlocking {
+        reply("""{"code":"SALE10","percent":10,"pack":"P500","kopecks":44900,"quote":{}}""")
+        reply("""{"code":"SALE10","percent":10,"pack":"P500","kopecks":0}""")
+        reply("""{"pack":"P500","rubies":500,"kopecks":449.0,"balance":500}""")
+        reply("""{"pack":"P500","rubies":500,"kopecks":499.0,"balance":1000}""")
+        val client = RubiesClient(auth())
+
+        val promo = client.previewPackPromo("P500", "  sale10 ")
+        val ask = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("SALE10", ask["code"]?.jsonPrimitive?.content)
+        assertEquals("P500", ask["pack"]?.jsonPrimitive?.content)
+        assertEquals(44900L, promo.kopecks)
+        assertEquals(10, promo.percent)
+
+        val empty = runCatching { client.previewPackPromo("P500", "   ") }
+        assertTrue("пустой код — отказ без запроса", empty.isFailure)
+        val free = runCatching { client.previewPackPromo("P500", "SALE10") }
+        assertTrue("цена 0 — не скидка, а сбой", free.isFailure)
+        server.takeRequest()
+
+        client.buyPack("P500", "SALE10")
+        assertEquals("SALE10", Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject["promo"]?.jsonPrimitive?.content)
+        client.buyPack("P500")
+        assertNull("без кода поля нет", Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject["promo"])
+    }
+
+    @Test
+    fun `подписка PLUS несёт срок или зарубежную карту`() = runBlocking {
+        repeat(3) { reply("""{"subscriptionId":"s","paymentUrl":"https://pay.antilopay.com/x"}""") }
+        val client = RubiesClient(auth())
+
+        client.subscribePlus("PLUS", months = 3)
+        client.subscribePlus("DIAMOND", stripe = true, months = 12)
+        client.subscribePlus("PLUS")
+
+        val term = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("3", term["months"]?.jsonPrimitive?.content)
+        val stripe = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("stripe", stripe["gateway"]?.jsonPrimitive?.content)
+        assertNull("зарубежная карта платит помесячно", stripe["months"])
+        val plain = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals(setOf("tier"), plain.keys)
+    }
+
+    @Test
+    fun `сроки PLUS показываются только когда есть выбор`() {
+        fun term(months: Int, tier: String = "PLUS", available: Boolean = true) = PlusTerm(tier, months, 29900L * months, if (months > 1) 10 else 0, available)
+        val full = PlusStatus(terms = listOf(term(12), term(1), term(3, available = false), term(1, "DIAMOND"), term(6)))
+        assertEquals("по возрастанию, без чужого тарифа и без 6 мес", listOf(1, 3, 12), full.termsOf("PLUS").map { it.months })
+        assertEquals("у Diamond нет длинных — выбора нет", emptyList<PlusTerm>(), full.termsOf("DIAMOND"))
+        assertEquals(emptyList<PlusTerm>(), PlusStatus(terms = listOf(term(3), term(12))).termsOf("PLUS"))
+        assertEquals("кошелёк в долларах — только месяц", emptyList<PlusTerm>(), full.copy(checkout = "dollar-wallet").termsOf("PLUS"))
+        assertEquals(12, full.chosenTerm("PLUS", 12)?.months)
+        assertNull("закрытый срок не купить", full.chosenTerm("PLUS", 3))
+        assertNull("месяц — обычная подписка", full.chosenTerm("PLUS", 1))
+        assertTrue(PlusStatus(checkoutOptions = listOf("gateway", "stripe")).stripeOffered)
     }
 }

@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -91,7 +92,10 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -156,6 +160,7 @@ import net.millida.launcher.ui.SettingsScreen
 import net.millida.launcher.ui.SkinsScreen
 import net.millida.launcher.core.update.UpdateVerdict
 import net.millida.launcher.ui.UpdateOfferSheet
+import net.millida.launcher.ui.LiteModeOfferDialog
 import net.millida.launcher.ui.LowMemoryNoticeDialog
 import net.millida.launcher.ui.LowMemoryPlayDialog
 import net.millida.launcher.ui.CellularPlayDialog
@@ -223,7 +228,8 @@ class MainActivity : ComponentActivity() {
             LookEffects(state, model)
             // A new language rebuilds the whole tree: texts are read once per composition, not observed.
             key(language) {
-                MillidaTheme(dark = dark, accentId = state.accentId, premium = premiumThemeOn()) {
+                MillidaTheme(dark = dark, accentId = state.accentId, premium = premiumThemeOn(), textScale = state.textScale, contrast = state.highContrast) {
+                    androidx.compose.runtime.CompositionLocalProvider(net.millida.launcher.ui.shop.LocalFestive provides (state.festive != null)) {
                     ProvideWideLayout {
                         HideSystemBarsWhenWide()
                         ProvideUiFeedback(player) {
@@ -247,6 +253,7 @@ class MainActivity : ComponentActivity() {
                                 if (!state.onboarding) CallLayer(state, model)
                                 AmbientLayer(state, model)
                                 if (state.onboarding) {
+                                    val supportState by model.support.state.collectAsState()
                                     Onboarding(
                                         state.bundledRuntime,
                                         onDone = model::finishOnboarding,
@@ -254,6 +261,9 @@ class MainActivity : ComponentActivity() {
                                             model.finishOnboarding()
                                             model.ambient.startTour()
                                         },
+                                        stats = supportState.anonymousStats,
+                                        onStats = model.support::setAnonymousStats,
+                                        onAnswers = model::sendSurvey,
                                     )
                                     if (modals.layers.isEmpty()) ToastHost(state, model, barShown = false, atTop = false)
                                 }
@@ -273,6 +283,13 @@ class MainActivity : ComponentActivity() {
                                     LowMemoryNoticeDialog(lowMemory, onClose = model::closeLowMemoryNotice)
                                 }
                                 if (!state.onboarding && state.releaseNotes == null) ShopWelcome(model)
+                                if (state.liteOffer != null) {
+                                    LiteModeOfferDialog(
+                                        onEnable = model::acceptLiteOffer,
+                                        onKeep = model::declineLiteOffer,
+                                        onCancel = model::cancelLiteOffer,
+                                    )
+                                }
                                 state.lowMemoryPlay?.let { pending ->
                                     LowMemoryPlayDialog(
                                         pending.notice,
@@ -337,6 +354,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -456,6 +474,46 @@ private fun Root(model: LauncherViewModel, onLeave: () -> Unit) {
         LoginDialog(state, model)
         InstallProgressHost(state.screen, model)
         MillidaDialogsHost(model)
+        val partyState by model.party.state.collectAsState()
+        partyState.call?.let { call ->
+            MConfirmDialog(
+                title = tr("Пати"),
+                text = tr("Пати заходит на сервер {server}", call.target.title.ifBlank { call.addr.orEmpty() }),
+                confirm = tr("Зайти"),
+                onConfirm = {
+                    model.party.dismissCall()
+                    model.playServer(call.addr.orEmpty(), call.target.title.ifBlank { call.addr.orEmpty() }, listOfNotNull(call.target.version.takeIf { it.isNotBlank() }))
+                },
+                onDismiss = model.party::dismissCall,
+                danger = false,
+            )
+        }
+        partyState.joinAsk?.let { code ->
+            MConfirmDialog(
+                title = tr("Пати"),
+                text = tr("Вступить в пати {code}?", net.millida.launcher.core.party.PartyCodes.pretty(code)),
+                confirm = tr("Вступить"),
+                onConfirm = { model.party.joinByCode(code) },
+                onDismiss = model.party::dismissJoin,
+                danger = false,
+            )
+        }
+        state.serverPackAsk?.let { ask ->
+            val title = net.millida.launcher.core.hosting.ServerPack.title(ask.pack)
+            MConfirmDialog(
+                title = tr("Сборка сервера"),
+                text = if (ask.outdated != null) {
+                    tr("Сервер «{server}» обновил свою сборку. Обновить «{build}» и зайти?", ask.name, ask.outdated.name)
+                } else {
+                    tr("У сервера «{server}» своя сборка «{pack}» — с ней точно пустит. Поставить?", ask.name, title)
+                },
+                confirm = if (ask.outdated != null) tr("Обновить и зайти") else tr("Поставить"),
+                cancel = if (ask.outdated != null) tr("Зайти старой") else tr("Зайти без неё"),
+                onConfirm = model::confirmServerPack,
+                onDismiss = model::skipServerPack,
+                danger = false,
+            )
+        }
         state.linkJoin?.let { ask ->
             MConfirmDialog(
                 title = tr("Зайти на сервер?"),
@@ -909,6 +967,8 @@ private fun ToastPlate(message: Message, fromTop: Boolean, onGone: () -> Unit) {
         Spacer(Modifier.width(11.dp))
         Text(
             message.text,
+            // A screen reader speaks the notice as it appears; an error interrupts, the rest waits its turn.
+            modifier = Modifier.semantics { liveRegion = if (message.tone == ToastTone.Error) LiveRegionMode.Assertive else LiveRegionMode.Polite },
             style = MillidaType.body.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold),
             color = colors.fg,
             maxLines = 4,

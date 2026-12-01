@@ -168,4 +168,14 @@ class ChatSignalsTest {
         assertEquals("пустой id печатающего отбрасывается", listOf("u1"), poll.typing)
         assertEquals("группа без id не попадает в список", mapOf("r1" to listOf("u2", "u3")), poll.roomTyping)
     }
+
+    @Test
+    fun `карточка друга говорит, где он сейчас и с какого дня вы друзья`() {
+        val base = net.millida.launcher.core.friends.FriendProfileCard(userId = "u", online = true)
+        val rows = { card: net.millida.launcher.core.friends.FriendProfileCard -> net.millida.launcher.core.friends.FriendProfileStats.rows(card, 0).toMap() }
+        org.junit.Assert.assertEquals("В игре: Millida SMP", rows(base.copy(place = "game", serverName = "Millida SMP"))["Сейчас"])
+        org.junit.Assert.assertEquals("На сайте", rows(base.copy(place = "web"))["Сейчас"])
+        org.junit.Assert.assertNull("не в сети — места нет", rows(base.copy(online = false, place = "game"))["Сейчас"])
+        org.junit.Assert.assertTrue(rows(base.copy(friendsSince = 1_700_000_000_000))["Друзья с"].orEmpty().endsWith("2023"))
+    }
 }

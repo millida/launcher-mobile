@@ -43,7 +43,7 @@ data class JoinPrompt(
     val version: String,
 )
 
-data class CreateAsk(val version: String?)
+data class CreateAsk(val version: String?, val loader: String? = null, val name: String? = null)
 
 data class LocalImportPrompt(
     val profileId: String,
@@ -200,8 +200,8 @@ class LobbyModel(
         mutable.update { it.copy(join = null) }
     }
 
-    fun requestCreate(version: String?) {
-        val ask = CreateAsk(version?.takeIf { it.isNotBlank() })
+    fun requestCreate(version: String?, loader: String? = null, name: String? = null) {
+        val ask = CreateAsk(version?.takeIf { it.isNotBlank() }, loader?.takeIf { it.isNotBlank() }, name?.takeIf { it.isNotBlank() })
         mutable.update { it.copy(createAsk = ask) }
     }
 

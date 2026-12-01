@@ -65,11 +65,24 @@ class MetaLoaderInstaller(
     }
 
     override suspend fun install(gameVersion: String, loaderVersion: String): String {
+        val loaderVersion = usableVersion(gameVersion, loaderVersion)
         val profile = downloader.text("$metaBase/versions/loader/$gameVersion/$loaderVersion/profile/json")
         val id = "$gameVersion-${kind.id}-$loaderVersion"
         val target = layout.versionJson(id)
         target.atomicWriteText(rewriteId(profile, id))
         return id
+    }
+
+    /**
+     * Telemetry 27-30.11.2026: 121 failed installs of 40 players asked the meta for «.../1.21.1/Fabric/profile/json»
+     * (400): a name instead of a version, from a pack or a saved build. A real loader version always
+     * has a digit; anything else is replaced by the newest stable build for the game version.
+     */
+    private suspend fun usableVersion(gameVersion: String, wanted: String): String {
+        val clean = wanted.trim()
+        if (clean.any(Char::isDigit)) return clean
+        val all = versions(gameVersion)
+        return (all.firstOrNull { it.stable } ?: all.firstOrNull())?.version ?: clean
     }
 
     private fun rewriteId(profileJson: String, id: String): String {

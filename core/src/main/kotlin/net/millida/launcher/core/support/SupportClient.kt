@@ -1,11 +1,14 @@
 package net.millida.launcher.core.support
 
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import net.millida.launcher.core.account.MillidaAuth
 import net.millida.launcher.core.account.Unauthorized
@@ -46,7 +49,8 @@ class SupportClient(private val auth: MillidaAuth) {
         }
     }
 
-    suspend fun bugReport(report: BugReport) {
+    /** The service's ready reply to a launcher report («known, we are fixing it»), or null. */
+    suspend fun bugReport(report: BugReport): BugAck? {
         val payload = buildJsonObject {
             put("service", SERVICE)
             put("category", report.category)
@@ -54,7 +58,17 @@ class SupportClient(private val auth: MillidaAuth) {
             put("title", report.title)
             put("description", report.description)
         }
-        auth.publicCall(BUG_REPORTS_PATH, "POST", payload)
+        val answer = auth.publicCall(BUG_REPORTS_PATH, "POST", payload)
+        return BugReplies.ack((answer as? JsonObject)?.get("ack"))
+    }
+
+    /** Replies to the player's reports kept by the service; the launcher shows each once and confirms it. */
+    suspend fun bugReplies(): List<BugReply> =
+        BugReplies.pick(((auth.authorizedElement("/bug-reports/me/replies", "GET", null) as? JsonObject)?.get("items")))
+
+    suspend fun bugRepliesSeen(ids: List<String>) {
+        if (ids.isEmpty()) return
+        auth.authorizedElement("/bug-reports/me/replies/seen", "POST", buildJsonObject { putJsonArray("ids") { ids.forEach { add(it) } } })
     }
 
     /** `POST /errors` takes no session on the server, so none is sent. */

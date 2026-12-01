@@ -33,6 +33,7 @@ import net.millida.launcher.core.friends.ChatMessage
 import net.millida.launcher.core.friends.ChatReaction
 import net.millida.launcher.core.friends.ChatReactions
 import net.millida.launcher.core.friends.ChatReplyPreview
+import net.millida.launcher.core.friends.ChatSafety
 import net.millida.launcher.core.friends.ChatTarget
 import net.millida.launcher.core.friends.Dialog
 import net.millida.launcher.core.friends.Eltaller
@@ -960,8 +961,10 @@ class SocialModel(
             } else {
                 val failure = result.exceptionOrNull()
                 if (failure.signInLost()) host.recheckSignIn()
+                // A ban says its term and reason; that, not «try again», is what the player needs to read.
+                val banned = failure?.let(ChatSafety::banReason)
                 replaceLine(target, localId) {
-                    it.copy(state = SendState.Failed, error = failure.readable(tr("Сообщение не ушло")))
+                    it.copy(state = SendState.Failed, error = banned ?: failure.readable(tr("Сообщение не ушло")))
                 }
             }
         }

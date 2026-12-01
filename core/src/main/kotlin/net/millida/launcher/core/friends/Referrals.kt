@@ -8,6 +8,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import net.millida.launcher.core.account.MillidaAuth
+import net.millida.launcher.core.rubies.ElfLetters
+import net.millida.launcher.core.rubies.RubyItem
+import java.time.Instant
 import java.io.IOException
 import kotlin.math.roundToLong
 
@@ -38,6 +41,12 @@ data class InviteNext(val friends: Int, val left: Int)
 
 data class InvitedBy(val nickname: String?, val status: InviteStatus)
 
+/** Положение «Посоха Деда Мороза» (акция месяца): `none` — ещё не засчитан, `waiting` — вещь в пути, `granted` — выдана. */
+enum class InviteSeasonState { NONE, WAITING, GRANTED }
+
+/** Вещь месяца за друга: сама вещь, конец приёма приглашений и положение выдачи. */
+data class InviteSeason(val item: RubyItem, val endsAt: String, val state: InviteSeasonState)
+
 /** Answer of `/launcher/referrals/me`, field for field as the desktop reads it (src/lib/referrals.ts). */
 data class InviteOverview(
     val code: String,
@@ -54,6 +63,8 @@ data class InviteOverview(
     val canApply: Boolean,
     /** Ids of the opened ladder rewards (`icon-spark`, …): the app icon picker reads them. */
     val perks: Set<String> = emptySet(),
+    /** Акция месяца («Посох Деда Мороза»); старая служба не шлёт поля — null. */
+    val season: InviteSeason? = null,
 )
 
 /** «Позови друга»: the player's code, the ladder of rewards and entering a friend's code. */
@@ -131,7 +142,29 @@ object Referrals {
             invitedBy = by?.let { InvitedBy(it.text("nickname").ifEmpty { null }, statusOf(it.text("status"))) },
             canApply = body.flag("canApply"),
             perks = body.list("perks").mapNotNull { entry -> (entry as? JsonObject)?.text("id")?.ifEmpty { null } }.toSet(),
+            season = (body["season"] as? JsonObject)?.let { seasonOf(it) },
         )
+    }
+
+    /**
+     * Карточка «Позови друга — получи «Посох»» видна, пока вещь в пути или выдана (выдача идёт до 13.01),
+     * а до этого — до конца приёма приглашений `endsAt`. Как на ПК (src/components/friends/InviteTab.tsx).
+     */
+    fun seasonVisible(season: InviteSeason?, nowMillis: Long): Boolean {
+        if (season == null) return false
+        if (season.state != InviteSeasonState.NONE) return true
+        val end = runCatching { Instant.parse(season.endsAt).toEpochMilli() }.getOrNull() ?: return false
+        return end > nowMillis
+    }
+
+    private fun seasonOf(raw: JsonObject): InviteSeason? {
+        val item = ElfLetters.itemOf(raw["item"] as? JsonObject ?: return null) ?: return null
+        val state = when (raw.text("state")) {
+            "waiting" -> InviteSeasonState.WAITING
+            "granted" -> InviteSeasonState.GRANTED
+            else -> InviteSeasonState.NONE
+        }
+        return InviteSeason(item = item, endsAt = raw.text("endsAt"), state = state)
     }
 
     fun daysText(count: Int): String = "$count " + trPlural(count.toLong(), tr("день"), tr("дня"), tr("дней"))

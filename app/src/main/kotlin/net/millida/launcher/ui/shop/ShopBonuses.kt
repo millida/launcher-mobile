@@ -4,7 +4,6 @@ import android.os.SystemClock
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -24,26 +23,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import net.millida.launcher.core.i18n.tr
-import net.millida.launcher.core.rubies.DiscordReward
 import net.millida.launcher.core.rubies.PlayChests
-import net.millida.launcher.core.rubies.SocialStep
-import net.millida.launcher.core.rubies.TelegramReward
-import net.millida.launcher.core.rubies.discordInvite
-import net.millida.launcher.core.rubies.discordStep
-import net.millida.launcher.core.rubies.telegramLink
-import net.millida.launcher.core.rubies.telegramStep
 import net.millida.launcher.ui.MButtonSize
 import net.millida.launcher.ui.MCard
 import net.millida.launcher.ui.MIcon
 import net.millida.launcher.ui.MIcons
 import net.millida.launcher.ui.MPrimaryButton
 import net.millida.launcher.ui.MProgressBar
-import net.millida.launcher.ui.MSecHead
-import net.millida.launcher.ui.MSecondaryButton
 import net.millida.launcher.ui.MillidaCut
 import net.millida.launcher.ui.MillidaIcon
 import net.millida.launcher.ui.MillidaType
@@ -112,7 +100,11 @@ internal fun BonusesBlock(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    tr("Сундуки за игру · {claimed} из {limit}", view.claimed, view.limit),
+                    if (view.theme == "newyear") {
+                        tr("Новогодние сундучки · {n} из {limit}", view.claimed, view.limit)
+                    } else {
+                        tr("Сундуки за игру · {claimed} из {limit}", view.claimed, view.limit)
+                    },
                     style = MillidaType.rowTitle.copy(fontWeight = FontWeight.Black),
                     color = colors.fg,
                     maxLines = 1,
@@ -190,7 +182,12 @@ private fun PlaySlotView(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        ChestArt("COMMON", side = 56.dp, alpha = if (state == PlaySlot.GOT || state == PlaySlot.LOCKED) 0.5f else 1f)
+        ChestArt(
+            "COMMON",
+            side = 56.dp,
+            alpha = if (state == PlaySlot.GOT || state == PlaySlot.LOCKED) 0.5f else 1f,
+            tint = if (view.theme == "newyear") WINTER_TINT else null,
+        )
         when (state) {
             PlaySlot.GOT -> Row(verticalAlignment = Alignment.CenterVertically) {
                 MIcon(MIcons.check, size = 14.dp, color = colors.accentText)
@@ -247,98 +244,3 @@ private fun BonusTile(
     }
 }
 
-/** «Telegram-канал»: a one-time reward — link Telegram in the bot first, then subscribe and «Проверить». */
-@Composable
-internal fun TelegramBlock(view: TelegramReward?, busy: Boolean, onOpen: (String) -> Unit, onClaim: () -> Unit, modifier: Modifier = Modifier) {
-    val step = telegramStep(view)
-    if (view == null || step == SocialStep.HIDDEN) return
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        MSecHead(tr("Telegram-канал"), aside = { OneTimeTag() })
-        SocialRow(
-            title = tr("Подпишись на канал Millida"),
-            line = if (step == SocialStep.LINK) tr("Сначала привяжи Telegram в боте, потом подпишись на канал") else tr("Подпишись на канал и нажми «Проверить»"),
-            amount = view.amount,
-        ) {
-            if (step == SocialStep.LINK) {
-                val bot = telegramLink(view.botUrl)
-                MPrimaryButton(tr("Привязать Telegram"), onClick = { bot?.let(onOpen) }, enabled = bot != null, icon = MIcons.telegram, size = MButtonSize.Small)
-            } else {
-                val channel = telegramLink(view.channelUrl)
-                MSecondaryButton(tr("Подписаться"), onClick = { channel?.let(onOpen) }, enabled = channel != null, icon = MIcons.telegram, size = MButtonSize.Small)
-                MPrimaryButton(tr("Проверить"), onClick = onClaim, size = MButtonSize.Small, loading = busy)
-            }
-        }
-    }
-}
-
-/** «Вступи в Discord Millida», the pair of the Telegram reward: link Discord, join the server, «Проверить». */
-@Composable
-internal fun DiscordBlock(
-    view: DiscordReward?,
-    busy: Boolean,
-    linkBusy: Boolean,
-    onLink: () -> Unit,
-    onOpen: (String) -> Unit,
-    onClaim: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val step = discordStep(view)
-    if (view == null || step == SocialStep.HIDDEN) return
-    SocialRow(
-        title = tr("Вступи в Discord Millida"),
-        line = if (step == SocialStep.JOIN) tr("Зайди на сервер и нажми «Проверить»") else tr("Сначала привяжи Discord к аккаунту"),
-        amount = view.amount,
-        modifier = modifier,
-    ) {
-        if (step == SocialStep.JOIN) {
-            val invite = discordInvite(view.inviteUrl)
-            MSecondaryButton(tr("Вступить"), onClick = { invite?.let(onOpen) }, enabled = invite != null, icon = MIcons.users, size = MButtonSize.Small)
-            MPrimaryButton(tr("Проверить"), onClick = onClaim, size = MButtonSize.Small, loading = busy)
-        } else {
-            MPrimaryButton(tr("Привязать Discord"), onClick = onLink, icon = MIcons.discord, size = MButtonSize.Small, loading = linkBusy)
-        }
-    }
-}
-
-@Composable
-private fun OneTimeTag() {
-    val colors = millida
-    Row(
-        Modifier
-            .pixelSurface(colors.surface2, MillidaCut.badge)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MIcon(MIcons.send, size = 13.dp, color = colors.fgSubtle)
-        Spacer(Modifier.width(5.dp))
-        Text(tr("Разовая награда"), style = MillidaType.small.copy(fontWeight = FontWeight.Bold), color = colors.fgSubtle, maxLines = 1)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SocialRow(
-    title: String,
-    line: String,
-    amount: Long,
-    modifier: Modifier = Modifier,
-    actions: @Composable () -> Unit,
-) {
-    val colors = millida
-    MCard(modifier = modifier.fillMaxWidth(), contentPadding = 14.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            MIcon(MIcons.ruby, size = 40.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, style = MillidaType.rowTitle.copy(fontWeight = FontWeight.Black), color = colors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(line, style = MillidaType.small, color = colors.fgSubtle)
-            }
-            Spacer(Modifier.width(10.dp))
-            Box {
-                Text("+$amount", style = MillidaType.pixelLarge.copy(fontSize = 20.sp), color = colors.fg, maxLines = 1)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
-    }
-}

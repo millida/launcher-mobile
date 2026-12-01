@@ -22,6 +22,8 @@ data class DependencyNode(
     val sizeBytes: Long,
     val requiredBy: String,
     val version: CatalogVersion,
+    /** What the dependency installs as: a mod, or a resource pack, shader or data pack it needs. */
+    val kind: ContentKind = ContentKind.MOD,
 )
 
 data class UnresolvedDependency(
@@ -64,7 +66,8 @@ class ContentDependencies(
         root: CatalogVersion,
         kind: ContentKind = ContentKind.MOD,
     ): DependencyPlan {
-        val installed = InstalledIndex.of(content.list(profileDir, kind))
+        val indexes = HashMap<ContentKind, InstalledIndex>()
+        fun installedOf(depKind: ContentKind): InstalledIndex = indexes.getOrPut(depKind) { InstalledIndex.of(content.list(profileDir, depKind)) }
         val rootTitle = lookup.project(root.projectId)?.title?.takeIf { it.isNotBlank() }
             ?: root.name.ifBlank { root.projectId }
 
@@ -94,12 +97,14 @@ class ContentDependencies(
 
             val meta = lookup.project(projectId)
             val title = meta?.title?.takeIf { it.isNotBlank() } ?: projectId
-            if (installed.has(*(meta?.names() ?: arrayOf(projectId)))) {
+            // A dependency names a project, not its type: a resource pack or a shader is installed as that, and a modpack is never one.
+            val depKind = dependencyKind(meta?.projectType, kind) ?: continue
+            if (installedOf(depKind).has(*(meta?.names() ?: arrayOf(projectId)))) {
                 satisfied += title
                 continue
             }
 
-            val version = pick(projectId, dependency.versionId, profile, kind)
+            val version = pick(projectId, dependency.versionId, profile, depKind)
             if (version == null) {
                 unresolved += UnresolvedDependency(
                     projectId = projectId,
@@ -121,6 +126,7 @@ class ContentDependencies(
                 sizeBytes = primary?.size ?: 0L,
                 requiredBy = pending.requiredBy,
                 version = version.copy(projectId = projectId),
+                kind = depKind,
             )
             missing += node
             version.dependencies.forEach { queue += Pending(it, title) }
@@ -137,15 +143,15 @@ class ContentDependencies(
     suspend fun install(
         profileDir: File,
         nodes: List<DependencyNode>,
-        kind: ContentKind = ContentKind.MOD,
     ): DependencyInstallReport {
-        val installed = InstalledIndex.of(content.list(profileDir, kind))
+        val indexes = HashMap<ContentKind, InstalledIndex>()
         val done = ArrayList<String>()
         val failed = LinkedHashMap<String, String>()
         for (node in nodes) {
+            val installed = indexes.getOrPut(node.kind) { InstalledIndex.of(content.list(profileDir, node.kind)) }
             if (installed.has(node.projectId, node.title)) continue
             try {
-                catalog.install(node.version, kind, profileDir)
+                catalog.install(node.version, node.kind, profileDir)
                 installed.remember(node.projectId, node.title)
                 done += node.title
             } catch (error: IOException) {
@@ -163,7 +169,9 @@ class ContentDependencies(
     ): CatalogVersion? {
         val item = CatalogItem(projectId = projectId, source = CatalogSource.MODRINTH)
         val versions = runCatching {
-            catalog.versions(item, profile.gameVersion, profile.loader)
+            // A resource pack or a shader fits by the game version alone: the mod loader is not its filter.
+            if (kind == ContentKind.MOD) catalog.versions(item, profile.gameVersion, profile.loader)
+            else catalog.versionsFor(item, profile.gameVersion, null)
         }.getOrDefault(emptyList()).filter { it.primaryFile() != null }
         if (versions.isEmpty()) return null
         // A pinned version is honoured only while it still fits this build;
@@ -176,7 +184,20 @@ class ContentDependencies(
 
     private data class Pending(val dependency: CatalogVersion.Dependency, val requiredBy: String)
 
-    private companion object {
+    companion object {
         const val MAX_NODES = 64
+
+        /**
+         * The kind a dependency installs as, from its project type. A blank type means the catalogue did not say,
+         * so the kind of the build that asks; a modpack or anything else is not a dependency and gives null.
+         */
+        fun dependencyKind(projectType: String?, fallback: ContentKind): ContentKind? = when (projectType?.takeIf { it.isNotBlank() }) {
+            null -> fallback
+            "mod" -> ContentKind.MOD
+            "resourcepack" -> ContentKind.RESOURCE_PACK
+            "shader" -> ContentKind.SHADER
+            "datapack" -> ContentKind.DATA_PACK
+            else -> null
+        }
     }
 }

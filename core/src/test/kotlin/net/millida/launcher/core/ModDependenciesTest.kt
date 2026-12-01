@@ -176,4 +176,18 @@ class ModDependenciesTest {
         }
         assertEquals("пустая или отсутствующая папка модов — ванильная сборка", emptyList<MissingMod>(), ModDependencies.missing(File(temp.root, "none")))
     }
+
+    @Test
+    fun `кто перестанет запускаться без мода`() {
+        val dir = temp.newFolder()
+        File(dir, "cloth.jar").writeBytes(mod("cloth-config", "Cloth Config", provides = listOf("cloth-config2")))
+        File(dir, "rei.jar").writeBytes(mod("rei", "REI", depends = listOf("cloth-config2")))
+        File(dir, "modmenu.jar").writeBytes(mod("modmenu", "Mod Menu", depends = listOf("cloth-config")))
+        File(dir, "sodium.jar").writeBytes(mod("sodium"))
+        File(dir, "off.jar.disabled").writeBytes(mod("off", depends = listOf("cloth-config")))
+        assertEquals("выключенный мод не в счёт", listOf("Mod Menu", "REI"), ModDependencies.dependents(dir, "cloth.jar"))
+        assertEquals(emptyList<String>(), ModDependencies.dependents(dir, "sodium.jar"))
+        File(dir, "cloth-copy.jar").writeBytes(mod("cloth-config"))
+        assertEquals("второй такой же мод остаётся — никто не сломается", emptyList<String>(), ModDependencies.dependents(dir, "cloth.jar"))
+    }
 }

@@ -191,4 +191,26 @@ class DnsFallbackTest {
         assertTrue("имя без точки — локальное, наружу не спрашиваем", local is UnknownHostException)
         assertEquals("ни одного запроса к DoH", 0, server.requestCount)
     }
+
+    @Test
+    fun `имя, которое никто не определил, не спрашивается снова сразу`() {
+        server.enqueue(MockResponse().setResponseCode(500))
+        val dns = resolver(deadSystem)
+
+        repeat(3) { runCatching { dns.lookup("resources.download.minecraft.net") } }
+        assertEquals("три круга — один поход к резолверам", 1, server.requestCount)
+
+        now.addAndGet(DohDns.FAILURE_MEMORY_MILLIS + 1)
+        server.enqueue(answer("13.107.246.1"))
+        val addresses = dns.lookup("resources.download.minecraft.net")
+        assertEquals("после паузы спрашиваем заново", "13.107.246.1", addresses.single().hostAddress)
+    }
+
+    @Test
+    fun `резолверы доступны и по цифрам, не только по именам`() {
+        val urls = DohDns.DEFAULT_ENDPOINTS
+        assertTrue("есть адрес-литерал Google", urls.any { it.startsWith("https://8.8.8.8/") })
+        assertTrue("есть адрес-литерал Cloudflare", urls.any { it.startsWith("https://1.1.1.1/") })
+        assertTrue("резолверов не меньше четырёх", urls.size >= 4)
+    }
 }

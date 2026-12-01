@@ -26,6 +26,7 @@ class DohDns(
 ) : Dns {
 
     private val cache = ConcurrentHashMap<String, Cached>()
+    private val failures = ConcurrentHashMap<String, Long>()
     private val resolverClient: OkHttpClient by lazy { resolver ?: bootstrapClient() }
 
     override fun lookup(hostname: String): List<InetAddress> {
@@ -42,13 +43,29 @@ class DohDns(
         val key = hostname.lowercase()
         cached(key)?.let { return it }
 
+        if (failedRecently(key)) throw lookupFailure(hostname, systemFailure)
+
         val resolved = askEndpoints(hostname)
         if (resolved.isEmpty()) {
-            throw UnknownHostException(NetworkFaults.hostLookupAdvice(hostname))
-                .apply { initCause(systemFailure) }
+            failures[key] = clock() + FAILURE_MEMORY_MILLIS
+            throw lookupFailure(hostname, systemFailure)
         }
+        failures.remove(key)
         cache[key] = Cached(resolved, clock() + cacheTtlMillis)
         return resolved
+    }
+
+    private fun lookupFailure(hostname: String, systemFailure: UnknownHostException) =
+        UnknownHostException(NetworkFaults.hostLookupAdvice(hostname)).apply { initCause(systemFailure) }
+
+    /** A name nobody answered a moment ago is not asked again at once: each retry used to wait out every resolver. */
+    private fun failedRecently(key: String): Boolean {
+        val until = failures[key] ?: return false
+        if (until <= clock()) {
+            failures.remove(key, until)
+            return false
+        }
+        return true
     }
 
     private fun cached(key: String): List<InetAddress>? {
@@ -110,7 +127,14 @@ class DohDns(
         val DEFAULT_ENDPOINTS = listOf(
             "https://dns.google/resolve",
             "https://cloudflare-dns.com/dns-query",
+            // By address: where the resolvers' names themselves are filtered, the numbers still open.
+            "https://8.8.8.8/resolve",
+            "https://1.1.1.1/dns-query",
+            "https://dns.quad9.net:5053/dns-query",
         )
+
+        /** How long a name that no resolver answered is not asked about again. */
+        const val FAILURE_MEMORY_MILLIS = 10_000L
 
         const val DEFAULT_CACHE_TTL_MILLIS = 5L * 60 * 1000
 
@@ -156,9 +180,9 @@ class DohDns(
 
         private fun bootstrapClient(): OkHttpClient = OkHttpClient.Builder()
             .dns(BootstrapDns)
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             .build()
     }
 }
@@ -169,6 +193,7 @@ private object BootstrapDns : Dns {
     private val known = mapOf(
         "dns.google" to listOf("8.8.8.8", "8.8.4.4"),
         "cloudflare-dns.com" to listOf("1.1.1.1", "1.0.0.1"),
+        "dns.quad9.net" to listOf("9.9.9.9", "149.112.112.112"),
     )
 
     override fun lookup(hostname: String): List<InetAddress> {

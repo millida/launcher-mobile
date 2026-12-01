@@ -166,6 +166,9 @@ data class HudLayout(
         return copy(controls = controls + control.copy(id = id))
     }
 
+    /** A control added from the editor lands in the top band: the editor panel covers the lower part of the screen. */
+    fun spawn(control: HudControl): HudLayout = add(if (control.anchored) control else control.copy(y = SPAWN_Y))
+
     fun withOpacity(value: Float): HudLayout = copy(opacity = value.coerceIn(MIN_OPACITY, 1f))
 
     fun withLookTap(button: Int): HudLayout =
@@ -246,6 +249,7 @@ data class HudLayout(
         const val DEFAULT_HOLD_MS = 250
         const val MIN_HOLD_MS = 150
         const val MAX_HOLD_MS = 500
+        const val SPAWN_Y = 0.2f
     }
 }
 

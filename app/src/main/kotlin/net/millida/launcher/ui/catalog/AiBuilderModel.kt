@@ -140,6 +140,14 @@ class AiBuilderModel(
         val chosen = current.chosen ?: return
         if (chosen.empty) return
         val name = current.title.trim().ifEmpty { plan.title }.take(AiBuilder.TITLE_MAX)
+        installPlan(plan, chosen, name, from = "ai") { mutable.update { AiBuilderState(quota = it.quota) } }
+    }
+
+    /**
+     * Makes a build for [plan]'s version and loader and puts [chosen] in, each
+     * mod with its required dependencies; Milli's pack installs the same way.
+     */
+    fun installPlan(plan: AiPlan, chosen: AiInstall, name: String, from: String, onDone: () -> Unit = {}) {
         val failed = ArrayList<String>()
         catalog.runModpack(
             key = JOB_PREFIX + name,
@@ -150,13 +158,13 @@ class AiBuilderModel(
                     EventData()
                         .put("mc", plan.mcVersion)
                         .put("loader", plan.loader.id)
-                        .put("from", "ai")
+                        .put("from", from)
                         .put("mods", chosen.mods.size)
                         .put("resourcepacks", chosen.resourcepacks.size)
                         .put("shaders", chosen.shaders.size)
                         .build(),
                 )
-                mutable.update { AiBuilderState(quota = it.quota) }
+                onDone()
                 if (failed.isEmpty()) {
                     host.notice(tr("Сборка «{name}» готова", name), false)
                 } else {
@@ -206,7 +214,7 @@ class AiBuilderModel(
                 installed += 1
                 if (kind == ContentKind.MOD) {
                     val plan = container.contentDependencies.plan(profile, dir, version, kind)
-                    val report = container.contentDependencies.install(dir, plan.missing, kind)
+                    val report = container.contentDependencies.install(dir, plan.missing)
                     plan.missing.forEach { placed += it.projectId }
                     report.failed.forEach { (title, reason) -> failed += "$title: $reason" }
                     plan.unresolved.forEach { failed += "${it.title}: ${it.problem}" }
@@ -227,6 +235,7 @@ class AiBuilderModel(
         val item = CatalogItem(projectId = mod.projectId, slug = mod.slug, title = mod.title, source = CatalogSource.MODRINTH)
         val loader = if (kind == ContentKind.MOD) profile.loader else null
         val versions = container.catalog.versionsFor(item, profile.gameVersion, loader).filter { it.primaryFile() != null }
+        mod.versionId?.let { exact -> versions.firstOrNull { it.id == exact }?.let { return it } }
         return versions.firstOrNull { it.versionType == "release" } ?: versions.firstOrNull()
             ?: throw IOException(tr("нет версии под {gameVersion}", profile.gameVersion))
     }

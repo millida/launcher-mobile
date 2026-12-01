@@ -71,6 +71,20 @@ class AmbientModel(
 
     // --- Music ---
 
+    /** The New Year season plays the 8-bit Christmas medley (CC0 tunes, desktop FESTIVE-MUSIC.md) in place of the evening track. */
+    @Volatile
+    private var festive = false
+
+    fun setFestive(on: Boolean) {
+        if (festive == on) return
+        festive = on
+        // The track changes on the next start; a playing one is swapped right away.
+        if (player != null) {
+            release()
+            sync()
+        }
+    }
+
     fun setMusicOn(on: Boolean) {
         prefs.edit().putBoolean(KEY_MUSIC_ON, on).apply()
         wantedThisRun = on
@@ -201,7 +215,7 @@ class AmbientModel(
                     .build(),
             )
             withContext(Dispatchers.IO) {
-                app.resources.openRawResourceFd(R.raw.lobby_ambient).use { afd ->
+                app.resources.openRawResourceFd(if (festive) R.raw.festive_chip else R.raw.lobby_ambient).use { afd ->
                     created.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                 }
                 created.prepare()
@@ -220,7 +234,7 @@ class AmbientModel(
         player = created
         applyVolume(created, 0)
         created.start()
-        mutable.update { it.copy(playing = true, nowPlaying = tr("Тихий вечер"), musicError = null) }
+        mutable.update { it.copy(playing = true, nowPlaying = if (festive) tr("Новогодняя музыка") else tr("Тихий вечер"), musicError = null) }
         fadeIn(created)
         return true
     }

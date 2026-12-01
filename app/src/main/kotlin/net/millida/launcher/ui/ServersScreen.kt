@@ -57,6 +57,7 @@ import net.millida.launcher.LauncherViewModel
 import net.millida.launcher.Screen
 import net.millida.launcher.UiState
 import net.millida.launcher.core.i18n.tr
+import net.millida.launcher.core.hosting.PlayedServer
 import net.millida.launcher.core.media.UiSoundEvent
 import net.millida.launcher.core.rating.LicenseFilter
 import net.millida.launcher.core.rating.RatedServer
@@ -101,6 +102,20 @@ fun ServersScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
     var sheet by remember { mutableStateOf<ServerFilterSheet?>(null) }
     var searched by rememberSaveable { mutableStateOf(state.serverQuery) }
     var pagingMore by remember { mutableStateOf(false) }
+    var leaving by remember { mutableStateOf<PlayedServer?>(null) }
+    LaunchedEffect(state.millidaSignedIn) { if (state.millidaSignedIn) model.loadFriendServers() }
+    leaving?.let { server ->
+        MConfirmDialog(
+            title = tr("Выйти"),
+            text = tr("Выйти из команды сервера «{name}»? Он пропадёт из лаунчера, вернуть может только владелец.", server.name),
+            confirm = tr("Выйти"),
+            onConfirm = {
+                leaving = null
+                model.leaveFriendServer(server.id)
+            },
+            onDismiss = { leaving = null },
+        )
+    }
 
     val servers = remember(state.servers) { OwnServers.forPhone(state.servers.distinctBy(::serverKey)) }
     val loading = state.isLoading(Area.SERVERS)
@@ -193,6 +208,16 @@ fun ServersScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
             }
         },
     ) {
+        if (state.friendServers.isNotEmpty()) {
+            item(key = "friend-servers-head") { MSecHead(tr("Серверы друзей")) }
+            items(state.friendServers, key = { "friend-" + it.id }) { server ->
+                FriendServerRow(
+                    server,
+                    onJoin = { model.playServer(server.address, server.name, listOfNotNull(server.version.takeIf { it.isNotBlank() })) },
+                    onLeave = { leaving = server },
+                )
+            }
+        }
         if (!wide) {
             item(key = "search") { search(Modifier) }
         }
@@ -710,4 +735,25 @@ private fun ServerLogo(server: RatedServer) {
             )
         }
     }
+}
+
+/** A server a friend invited the player to (desktop FriendServers.tsx): status, owner, «Зайти» and «Выйти». */
+@Composable
+private fun FriendServerRow(server: PlayedServer, onJoin: () -> Unit, onLeave: () -> Unit) {
+    val colors = millida
+    val meta = listOfNotNull(
+        if (server.running) tr("Работает") else tr("Выключен"),
+        if (server.running) tr("{n} в игре", server.playersOnline.toString() + if (server.maxPlayers > 0) " / ${server.maxPlayers}" else "") else null,
+        server.owner?.let { tr("Сервер {nick}", it) },
+    ).joinToString(" · ")
+    MListRow(
+        title = server.name,
+        subtitle = if (server.paidByOwner) meta + "\n" + tr("Играешь бесплатно — платит владелец") else meta,
+        leading = { MRemoteImage(url = server.icon, icon = MIcons.server, size = 40.dp) },
+        trailing = {
+            MPrimaryButton(if (server.running) tr("Зайти") else tr("Выключен"), onClick = onJoin, enabled = server.running, size = MButtonSize.Small)
+            Spacer(Modifier.width(6.dp))
+            MIconButton(icon = MIcons.logout, onClick = onLeave, label = tr("Выйти"), tint = colors.fgSubtle)
+        },
+    )
 }

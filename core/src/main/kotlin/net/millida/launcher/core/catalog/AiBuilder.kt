@@ -25,6 +25,8 @@ data class AiMod(
     val why: String,
     /** A base mod by the server's rules: the loader's API, optimisation. */
     val base: Boolean,
+    /** The exact Modrinth version the server chose (Milli: proven by a launch or repaired); else the newest that fits. */
+    val versionId: String? = null,
 )
 
 data class AiExcluded(val slug: String, val title: String, val reason: String, val detail: String)

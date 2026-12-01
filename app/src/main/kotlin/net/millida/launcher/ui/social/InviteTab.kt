@@ -25,9 +25,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.millida.launcher.InvitesState
 import net.millida.launcher.core.friends.InviteOverview
+import net.millida.launcher.core.friends.InviteSeason
+import net.millida.launcher.core.friends.InviteSeasonState
 import net.millida.launcher.core.friends.InviteStatus
 import net.millida.launcher.core.friends.InviteTier
 import net.millida.launcher.core.friends.Referrals
+import net.millida.launcher.core.i18n.I18n
 import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.ui.MAvatar
 import net.millida.launcher.ui.MBadge
@@ -47,6 +50,11 @@ import net.millida.launcher.ui.MSkeletonRow
 import net.millida.launcher.ui.MillidaIcon
 import net.millida.launcher.ui.MillidaType
 import net.millida.launcher.ui.millida
+import net.millida.launcher.ui.shop.ItemArt
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * «Позови друга», the desktop "Пригласить" tab (src/components/friends/InviteTab.tsx):
@@ -84,6 +92,10 @@ internal fun LazyListScope.inviteTabItems(
                 color = millida.fgSubtle,
             )
         }
+    }
+    // Вещь месяца за друга: карточка до конца приёма, а потом — пока вещь в пути или выдана (как на ПК).
+    overview.season?.takeIf { Referrals.seasonVisible(it, System.currentTimeMillis()) }?.let { season ->
+        item(key = "invite-season") { SeasonGiftCard(season, Modifier.animateItem()) }
     }
     item(key = "invite-code") { CodeCard(overview, onCopy, Modifier.animateItem()) }
     item(key = "invite-ladder") { LadderCard(overview, Modifier.animateItem()) }
@@ -164,6 +176,42 @@ private fun ApplyCodeCard(applying: Boolean, draft: String, onApply: (String) ->
             )
         }
     }
+}
+
+/** «Позови друга — получи «Посох Деда Мороза»»: вещь месяца за друга, строка зависит от положения выдачи. */
+@Composable
+private fun SeasonGiftCard(season: InviteSeason, modifier: Modifier = Modifier) {
+    MCard(modifier = modifier, contentPadding = 14.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ItemArt(season.item, side = 56.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tr("Позови друга — получи «{name}»", season.item.name),
+                    style = MillidaType.rowTitle,
+                    color = millida.fg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(seasonLine(season), style = MillidaType.small, color = millida.fgSubtle)
+            }
+        }
+    }
+}
+
+private fun seasonLine(season: InviteSeason): String = when (season.state) {
+    InviteSeasonState.GRANTED -> tr("Вещь уже твоя")
+    InviteSeasonState.WAITING -> tr("Друг засчитан, вещь придёт через 72 часа")
+    InviteSeasonState.NONE -> tr("Друг должен наиграть час. Приглашения до {date}", mskDayMonth(season.endsAt))
+}
+
+/** «31 декабря» по московскому времени, на языке приложения (как дата на ПК). */
+private fun mskDayMonth(iso: String): String = try {
+    DateTimeFormatter.ofPattern("d MMMM", Locale.forLanguageTag(I18n.code))
+        .withZone(ZoneId.of("Europe/Moscow"))
+        .format(Instant.parse(iso))
+} catch (broken: Exception) {
+    ""
 }
 
 @Composable

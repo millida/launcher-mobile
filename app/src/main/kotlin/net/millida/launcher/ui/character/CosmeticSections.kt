@@ -107,6 +107,8 @@ internal fun LazyGridScope.cosmeticItemsSection(p: CharacterPanel, sectionKey: S
     }
     val sections = CosmeticSections.of(catalog.map { it.slot }.toSet())
         .filter { it.key == sectionKey }
+        // A pick chip («В тренде») shows only while the catalogue has something tagged for it.
+        .map { section -> section.copy(chips = section.chips.filter { chip -> chip.tag == null || catalog.any(chip::holds) }) }
     if (sections.isEmpty()) {
         full("cos-empty") { MEmptyState(if (emotes) MIcons.smile else MIcons.shirt, tr("Вещей пока нет")) }
         return
@@ -139,7 +141,7 @@ internal fun LazyGridScope.cosmeticItemsSection(p: CharacterPanel, sectionKey: S
             }
         }
     }
-    val shelf = catalog.filter { it.slot in chip.slots }
+    val shelf = catalog.filter { chip.holds(it) }
     val wornHere = state.worn.any { it.slot in chip.slots }
     full("cos-title-${chip.key}") {
         ShelfTitle(chip.name) {

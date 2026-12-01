@@ -26,6 +26,8 @@ import net.millida.launcher.core.hub.HubTileCopy
 import net.millida.launcher.ui.MHeroCard
 import net.millida.launcher.ui.MHeroTone
 import net.millida.launcher.ui.TourTarget
+import net.millida.launcher.ui.shop.ElfLetterModel
+import net.millida.launcher.ui.shop.ElfLetterTile
 import net.millida.launcher.ui.millida
 import net.millida.launcher.ui.tourTarget
 
@@ -129,6 +131,8 @@ internal fun HubTiles(
     onShop: () -> Unit,
     onCharacter: () -> Unit,
     onHosting: () -> Unit,
+    /** «Письмо эльфам»: плитка видна только пока письмо открыто и не отправлено. */
+    elf: ElfLetterModel? = null,
 ) {
     val (shop, wardrobe, server) = rememberHubTileSpecs(hostedCount, shopAlert, bonusReady, onShop, onCharacter, onHosting)
     Column(
@@ -140,6 +144,7 @@ internal fun HubTiles(
             HubTileCard(wardrobe, Modifier.weight(1f), height = 104.dp)
         }
         HubTileCard(server, Modifier, height = 96.dp)
+        elf?.let { ElfLetterTile(model = it, modifier = Modifier.fillMaxWidth(), height = 96.dp) }
     }
 }
 

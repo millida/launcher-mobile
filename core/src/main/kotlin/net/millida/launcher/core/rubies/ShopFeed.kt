@@ -13,6 +13,9 @@ data class MonthOffer(
     val kopecks: Long = 0,
     val oneTime: Boolean = false,
     val endsAt: String = "",
+    /** December: the offer brings an item along with the rubies (contract 24.11, section 5). */
+    val item: RubyItem? = null,
+    val badgePct: Int? = null,
 )
 
 @Serializable
@@ -42,6 +45,10 @@ data class ShopSet(
     val theme: String = "",
     val ofDay: Boolean = false,
     val colorways: List<SetColorway> = emptyList(),
+    /** A timed set (December −30 %): its clock runs to this. */
+    val endsAt: String? = null,
+    /** A bundle: many pieces at once, the figure wears one per slot. */
+    val bundle: Boolean = false,
 ) {
     /** The colourway shown first: the one the player owns most of, else the first. */
     val defaultWay: SetColorway?
@@ -76,6 +83,8 @@ data class ShopCase(
     val plusPrice: Long? = null,
     val ofDay: Boolean = false,
     val color: String = "",
+    /** The New Year case is sold until this (10 January). */
+    val endsAt: String? = null,
     val odds: List<CaseOdds> = emptyList(),
     val pityLeft: Int = 0,
     val pity: Int = 0,
@@ -212,6 +221,8 @@ data class PlayChests(
     val limit: Int = 0,
     val nextInS: Long? = null,
     val chest: String = "",
+    /** `newyear` — winter chests with the winter pool. */
+    val theme: String? = null,
 )
 
 @Serializable
@@ -223,8 +234,9 @@ data class PlayChestClaim(
     val nextInS: Long? = null,
     val chest: String = "",
     val chestId: String = "",
+    val theme: String? = null,
 ) {
-    val view: PlayChests get() = PlayChests(earned, claimed, ready, limit, nextInS, chest)
+    val view: PlayChests get() = PlayChests(earned, claimed, ready, limit, nextInS, chest, theme)
 }
 
 @Serializable
@@ -237,6 +249,8 @@ data class TelegramReward(
     val channelUrl: String = "",
     val granted: Boolean = false,
     val balance: Long? = null,
+    /** The Telegram name the account is linked to: «не видно подписки у @name» tells the player which one to check. */
+    val linkedAs: String? = null,
 )
 
 @Serializable
@@ -249,19 +263,6 @@ data class DiscordReward(
     val granted: Boolean = false,
     val balance: Long? = null,
 )
-
-enum class SocialStep { HIDDEN, LINK, JOIN }
-
-fun telegramStep(view: TelegramReward?): SocialStep = socialStep(view?.claimed, view?.available, view?.amount, view?.linked)
-
-fun discordStep(view: DiscordReward?): SocialStep = socialStep(view?.claimed, view?.available, view?.amount, view?.linked)
-
-private fun socialStep(claimed: Boolean?, available: Boolean?, amount: Long?, linked: Boolean?): SocialStep = when {
-    claimed == null || claimed -> SocialStep.HIDDEN
-    available != true || (amount ?: 0) <= 0 -> SocialStep.HIDDEN
-    linked == true -> SocialStep.JOIN
-    else -> SocialStep.LINK
-}
 
 @Serializable
 data class PromoResult(

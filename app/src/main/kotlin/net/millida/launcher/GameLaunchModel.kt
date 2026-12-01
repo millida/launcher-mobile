@@ -37,6 +37,10 @@ import net.millida.launcher.core.friends.BeatStatus
 import net.millida.launcher.core.friends.FriendsClient
 import net.millida.launcher.core.http.Downloader
 import net.millida.launcher.core.http.TransferProgress
+import net.millida.launcher.core.content.ContentInspector
+import net.millida.launcher.core.logs.CrashMods
+import net.millida.launcher.core.profile.DISABLED_SUFFIX
+import net.millida.launcher.core.runtime.ShutdownWatchdog
 import net.millida.launcher.core.loader.ForgeLaunch
 import net.millida.launcher.core.loader.ForgeSplash
 import net.millida.launcher.core.loader.LoaderKind
@@ -129,6 +133,8 @@ data class GameUiState(
     val cause: String? = null,
     /** False when a repeated start would run the very same renderer into the very same wall. */
     val retryHelps: Boolean = true,
+    /** Mods the crash named and the build holds: the panel offers to switch them off before the next start. */
+    val modFix: List<CrashMods.Culprit> = emptyList(),
     val notice: String? = null,
     val guiScale: Int = 0,
     val forceUnicode: Boolean = false,
@@ -376,6 +382,8 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         sessionLog = File(GameSession.logsDir(container.layout.runtimes), File(result.logName).name)
         openedAt = result.openedAt
         shownSdl = result.sdl
+        val profile = container.profiles.load().firstOrNull { it.id == request.profileId }
+        gameDir = profile?.let { container.profiles.directory(it) }
         state.update {
             it.copy(
                 buildName = result.build,
@@ -386,6 +394,10 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
                 cause = result.cause,
                 retryHelps = result.retryHelps,
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val offer = modOffer()
+            if (offer.isNotEmpty()) state.update { it.copy(modFix = offer) }
         }
     }
 
@@ -432,6 +444,11 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
     private fun bindSurface(): SurfaceInfo? = synchronized(surfaceLock) {
         surfaceBound = true
         surfaces.value?.also { attach(it) }
+    }
+
+    /** The system asked the game process for memory: the level and the service state go to the session log, a lost game then has its story. */
+    fun noteTrim(level: Int, serviceUp: Boolean) {
+        GameSession.note(sessionLog, "система просит память: уровень $level, служба переднего плана ${if (serviceUp) "стоит" else "не стоит"}")
     }
 
     fun focusGame() {
@@ -888,6 +905,7 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         stage(2, tr("Готовим рантайм"))
         HostAbi.launchProblem(Build.SUPPORTED_ABIS.toList())?.let { throw IllegalStateException(it) }
         withContext(Dispatchers.IO) { settlePendingStart() }
+        disableMillidaAddons(profile)
         val requestedRenderer = profile.rendererId.ifEmpty { prefs.rendererId }
         val baseJava = JavaRequirement.of(javaMajor, packLaunch?.mainClass ?: version.mainClass)
         val modsJava = withContext(Dispatchers.IO) { ModJava.required(File(container.profiles.directory(profile), "mods")) }
@@ -1116,6 +1134,25 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Add-ons that patch the Millida mod are turned off before the launch: with one in the build the mod's cosmetics stop working. */
+    private suspend fun disableMillidaAddons(profile: Profile) {
+        val report = withContext(Dispatchers.IO) {
+            runCatching { container.contentSafety.disableMillidaPatches(container.profiles.directory(profile)) }
+                .onFailure { GameSession.note(sessionLog, "моды не проверены на подмену мода Millida: ${it.message}") }
+                .getOrNull()
+        } ?: return
+        if (report.disabled.isNotEmpty()) {
+            val names = report.disabled.joinToString(", ")
+            GameSession.note(sessionLog, "выключены моды, которые подменяют мод Millida: $names")
+            showNotice(tr("Выключен мод, который подменяет мод Millida: {names}. С ним косметика Millida не работает", names))
+        }
+        if (report.failed.isNotEmpty()) {
+            val names = report.failed.keys.joinToString(", ")
+            GameSession.note(sessionLog, "не выключились моды, которые подменяют мод Millida: $names")
+            showNotice(tr("Не удалось выключить мод, который подменяет мод Millida: {names}. Косметика Millida в этом запуске не покажется", names))
+        }
+    }
+
     private fun sodiumFamily(directory: File): Boolean =
         runCatching { SodiumFamily.present(container.content.list(directory, ContentKind.MOD)) }
             .onFailure { GameSession.note(sessionLog, "моды сборки не прочитались, Sodium не ищем: ${it.message}") }
@@ -1222,6 +1259,7 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
                 error = if (ok) null else reason,
                 cause = cause,
                 retryHelps = retryHelps,
+                modFix = if (ok) emptyList() else modOffer(),
                 // Asked to close and it did: the screen leaves instead of showing a panel.
                 closed = it.closing && ok,
             )
@@ -1255,7 +1293,9 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
     private fun trapped(code: Int, signal: Boolean): GameResult? {
         if (!ended.compareAndSet(false, true)) return null
         val asked = state.value.closing
-        val end = GameEnd.of(code, signal, crashReported = crashReportHead().isNotEmpty())
+        val report = crashReportHead()
+        val watchdog = ShutdownWatchdog.matches(code, signal, facts?.frame == true, report)
+        val end = GameEnd.of(code, signal, crashReported = report.isNotEmpty(), shutdownWatchdog = watchdog)
         GameSession.note(sessionLog, "игра завершилась сама: ${end.code}")
         // An abort proves nothing about the interceptor: it would end a start it broke the same way.
         if (!signal) GameGuards(getApplication()).confirmExitHook()
@@ -1287,7 +1327,8 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
     /** The player closing the game is an exit, not a crash, even when its process has to be ended. */
     private suspend fun reportEnd(ok: Boolean, exitCode: String) {
         val masks = listOf(nick to "<nick>", state.value.buildName to "<build>")
-        val log = if (ok) null else runCatching { ReportRedaction.mask(logTail(), masks) }.getOrNull()
+        // Forge and NeoForge print only "Preparing crash report" to the log: the cause is in the report file (478 of 1 280 exit_-1 had none).
+        val log = if (ok) null else runCatching { ReportRedaction.mask(logWithReport(), masks) }.getOrNull()
         val p50 = fpsStats.percentile(50)
         if (p50 != null) {
             facts = facts?.copy(fpsP50 = p50, fpsP10 = fpsStats.percentile(10), fpsN = fpsStats.n)
@@ -1322,15 +1363,18 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** The tail of the session log can lose the report's description under a long mod list. */
-    private fun crashReportHead(): String {
+    private fun crashReportHead(lines: Int = CRASH_REPORT_HEAD_LINES): String {
         val dir = gameDir ?: return ""
         return runCatching {
             container.gameLogs.crashReports(dir).firstOrNull()
                 ?.takeIf { it.lastModified() >= openedAt }
                 ?.bufferedReader()
-                ?.useLines { lines -> lines.take(CRASH_REPORT_HEAD_LINES).joinToString(System.lineSeparator()) }
+                ?.useLines { seq -> seq.take(lines).joinToString(System.lineSeparator()) }
         }.getOrNull().orEmpty()
     }
+
+    private fun logWithReport(): String =
+        listOf(logTail(), crashReportHead(REPORT_FOR_CAUSE_LINES)).filter { it.isNotBlank() }.joinToString(System.lineSeparator())
 
     @Volatile private var retryHelps = true
 
@@ -1342,6 +1386,38 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
             return tr("Сборке не хватило функции графики на этом телефоне. Повтор не поможет — отправь отчёт, мы доработаем")
         }
         return CrashHints.missingMods(log) ?: CRASH_CAUSES.firstOrNull { (marker, _) -> log.contains(marker) }?.second
+            ?: modOffer().firstOrNull { !it.missingOnly }?.text()
+    }
+
+    /** Mods the failed start names and the mods folder really holds: what the "switch off" button acts on. */
+    private fun modOffer(): List<CrashMods.Culprit> {
+        val dir = gameDir ?: return emptyList()
+        return runCatching {
+            val log = GameSession.tail(sessionLog, MOD_LOG_LINES) + System.lineSeparator() + crashReportHead(REPORT_FOR_CAUSE_LINES)
+            val named = CrashMods.find(log)
+            if (named.isEmpty()) return@runCatching named
+            val here = modJars(dir).map { ContentInspector.modId(it) }.toSet()
+            named.filter { it.id in here }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun modJars(dir: File): List<File> =
+        File(dir, "mods").listFiles { file -> file.isFile && file.name.endsWith(".jar") }.orEmpty().toList()
+
+    /** Switches off the mods the crash named; the screen then offers the start again. */
+    fun disableCulprits(then: () -> Unit) {
+        val offer = state.value.modFix
+        val dir = gameDir ?: return
+        if (offer.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            modJars(dir).filter { ContentInspector.modId(it) in offer.map { c -> c.id } }.forEach { jar ->
+                val target = File(jar.parentFile, jar.name + DISABLED_SUFFIX)
+                if (!target.exists()) jar.renameTo(target)
+            }
+            GameSession.note(sessionLog, "моды выключены после вылета: ${offer.joinToString { it.id }}")
+            state.update { it.copy(modFix = emptyList()) }
+            withContext(Dispatchers.Main) { then() }
+        }
     }
 
     private fun beginSession(profileId: String, presence: Presence) {
@@ -1440,8 +1516,17 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         return host == "localhost" || host.startsWith("127.") || host == "::1"
     }
 
+    /**
+     * The surface lives only while the game screen is in front. A player who leaves during the
+     * download (or whose phone sleeps) used to meet a failure after two minutes; now the game
+     * waits for the return, with a nudge after the first seconds.
+     */
     private suspend fun awaitSurface(): SurfaceInfo =
-        withTimeoutOrNull(SURFACE_WAIT_MS) { surfaces.filterNotNull().first() }
+        withTimeoutOrNull(SURFACE_NUDGE_MS) { surfaces.filterNotNull().first() }
+            ?: run {
+                showNotice(tr("Экран игры не подключился — сверни игру и вернись в неё"))
+                withTimeoutOrNull(SURFACE_WAIT_MS) { surfaces.filterNotNull().first() }
+            }
             ?: throw IllegalStateException(tr("экран игры не открылся — вернись в игру и нажми «Ещё раз»"))
 
     private suspend fun onDedicatedThread(block: () -> Int): Int =
@@ -1518,13 +1603,16 @@ class GameLaunchModel(application: Application) : AndroidViewModel(application) 
         const val LATE_FRAME_POLL_MS = 1_000L
         const val PICTURE_POLL_MS = 500L
         const val EXIT_SETTLE_MS = 6_000L
-        const val SURFACE_WAIT_MS = 120_000L
+        const val SURFACE_NUDGE_MS = 15_000L
+        const val SURFACE_WAIT_MS = 10 * 60_000L
         const val HUD_SAVE_DELAY_MS = 400L
         const val MIN_SENSITIVITY = 0.3f
         const val MAX_SENSITIVITY = 3f
         const val NOTICE_MS = 4_000L
         const val SESSION_TICK_MS = 60_000L
         const val CRASH_REPORT_HEAD_LINES = 40
+        const val REPORT_FOR_CAUSE_LINES = 120
+        const val MOD_LOG_LINES = 600
 
         /** The launch steps by the names the dashboard groups failed starts under. */
         val STAGE_NAMES = mapOf(1 to "version", 2 to "runtime", 3 to "auth", 4 to "window", LAUNCH_STAGES to "start")

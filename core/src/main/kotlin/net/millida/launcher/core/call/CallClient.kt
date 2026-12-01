@@ -59,21 +59,22 @@ class CallClient(private val auth: MillidaAuth, private val now: () -> Long = Sy
         return config
     }
 
-    suspend fun joinVoice(roomId: String): VoiceReply = guarded(tr("Не удалось войти в разговор")) {
-        voiceReply(auth.authorized(voicePath(roomId, "join"), "POST", buildJsonObject { }))
+    /** [party]: the party's voice (`/party/voice/...`, desktop joinVoice(partyId, …, '/party')); otherwise a group's. */
+    suspend fun joinVoice(roomId: String, party: Boolean = false): VoiceReply = guarded(tr("Не удалось войти в разговор")) {
+        voiceReply(auth.authorized(voicePath(roomId, "join", party), "POST", buildJsonObject { }))
     }
 
-    suspend fun beatVoice(roomId: String, muted: Boolean, deafened: Boolean): VoiceReply = guarded(tr("Голос группы не ответил")) {
+    suspend fun beatVoice(roomId: String, muted: Boolean, deafened: Boolean, party: Boolean = false): VoiceReply = guarded(tr("Голос группы не ответил")) {
         val body = buildJsonObject {
             put("muted", muted)
             put("deafened", deafened)
             put("screen", false)
         }
-        voiceReply(auth.authorized(voicePath(roomId, "beat"), "POST", body))
+        voiceReply(auth.authorized(voicePath(roomId, "beat", party), "POST", body))
     }
 
-    suspend fun leaveVoice(roomId: String) = guarded(tr("Не удалось выйти из разговора")) {
-        auth.authorized(voicePath(roomId, "leave"), "POST", buildJsonObject { })
+    suspend fun leaveVoice(roomId: String, party: Boolean = false) = guarded(tr("Не удалось выйти из разговора")) {
+        auth.authorized(voicePath(roomId, "leave", party), "POST", buildJsonObject { })
         Unit
     }
 
@@ -82,9 +83,10 @@ class CallClient(private val auth: MillidaAuth, private val now: () -> Long = Sy
         auth.authorized(voicePath(roomId, "ring"), "POST", buildJsonObject { }).finite("called")?.toInt() ?: 0
     }
 
-    private fun voicePath(roomId: String, action: String): String {
+    private fun voicePath(roomId: String, action: String, party: Boolean = false): String {
         val id = roomId.trim()
         if (id.isEmpty() || id.contains('/') || id.contains("..")) throw FriendsError(tr("Неверная группа"))
+        if (party) return "/party/voice/$action"
         return "/friends/rooms/" + URLEncoder.encode(id, "UTF-8").replace("+", "%20") + "/voice/" + action
     }
 

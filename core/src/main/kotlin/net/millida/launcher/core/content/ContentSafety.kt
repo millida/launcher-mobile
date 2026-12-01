@@ -71,6 +71,28 @@ class ContentSafety(
     }
 
     /**
+     * The add-ons of the Millida mod are turned off before a launch with it, as
+     * the desktop does (see [MillidaAddons]). A file is renamed, never deleted.
+     */
+    @Throws(IOException::class)
+    fun disableMillidaPatches(profileDir: File): QuarantineReport {
+        val folder = contentFolder(layout, profileDir, ContentKind.MOD)
+        val patched = content.list(profileDir, ContentKind.MOD)
+            .filter { it.enabled && MillidaAddons.patchesJar(SafePath.join(folder, it.name)) }
+        val disabled = ArrayList<String>()
+        val failed = LinkedHashMap<String, String>()
+        for (file in patched) {
+            try {
+                content.setEnabled(profileDir, file, false)
+                disabled += file.name
+            } catch (error: IOException) {
+                failed[file.name] = error.message ?: tr("не удалось отключить файл")
+            }
+        }
+        return QuarantineReport(disabled, failed)
+    }
+
+    /**
      * A suspicious file is turned off, never deleted: the player may well have
      * built it, and a wrong verdict must cost a rename and not the file.
      */
@@ -98,6 +120,11 @@ class ContentSafety(
 
         if (facts.unreadable.isNotEmpty() || facts.shape == ArchiveShape.NOT_AN_ARCHIVE) {
             return ModVerdict(file, SafetyVerdict.BROKEN, listOf(brokenReason(facts)), facts)
+        }
+
+        if (kind == ContentKind.MOD && MillidaAddons.patchesJar(path)) {
+            reasons.add(0, MillidaAddons.reason())
+            return ModVerdict(file, SafetyVerdict.SUSPICIOUS, reasons, facts)
         }
 
         val strong = facts.strongFindings

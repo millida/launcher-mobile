@@ -21,11 +21,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -775,6 +777,9 @@ fun millidaTokens(dark: Boolean, accentId: String, premium: Boolean = false): Mi
     return if (premium) tokens.withPremiumLines() else tokens
 }
 
+/** contrast.css: muted and subtle text take the main colour, faint text the muted one. */
+private fun MillidaColors.withContrast(): MillidaColors = copy(fgMuted = fg, fgSubtle = fg, fgFaint = fgMuted)
+
 /** premium-theme.css: thin lines in the theme's colour on docks and frames, nothing else repainted. */
 private fun MillidaColors.withPremiumLines(): MillidaColors = copy(
     border = accent.copy(alpha = PREMIUM_LINE_ALPHA),
@@ -789,9 +794,15 @@ fun MillidaTheme(
     dark: Boolean = isSystemInDarkTheme(),
     accentId: String = "green",
     premium: Boolean = false,
+    /** The player's text size on top of the system's, in percent (desktop a11y.ts: 100/115/130/150). */
+    textScale: Int = 100,
+    /** High contrast: secondary text reads as the main one. */
+    contrast: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val tokens = remember(dark, accentId, premium) { millidaTokens(dark, accentId, premium) }
+    val tokens = remember(dark, accentId, premium, contrast) { millidaTokens(dark, accentId, premium).let { if (contrast) it.withContrast() else it } }
+    val density = LocalDensity.current
+    val scaled = remember(density, textScale) { Density(density.density, density.fontScale * textScale.coerceIn(100, 150) / 100f) }
     val reducedMotion = remember { !ValueAnimator.areAnimatorsEnabled() }
     val scheme = if (dark) {
         darkColorScheme(
@@ -826,6 +837,7 @@ fun MillidaTheme(
     val language by I18n.locale.collectAsState()
     val script = remember(language) { ScriptType.of(language) }
     CompositionLocalProvider(
+        LocalDensity provides scaled,
         LocalMillidaColors provides tokens,
         LocalReducedMotion provides reducedMotion,
         LocalLayoutDirection provides if (Locales.info(language).rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,

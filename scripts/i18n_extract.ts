@@ -7,9 +7,10 @@ const ASSETS = join(ROOT, 'app', 'src', 'main', 'assets', 'i18n')
 const KEYS_FILE = join(ROOT, 'scripts', 'i18n_keys.json')
 const MISSING_DIR = join(ROOT, 'scripts', 'i18n_missing')
 const LANGUAGES = ['en', 'de', 'es', 'pl', 'pt-BR', 'tr', 'zh', 'hi', 'ar', 'fr', 'bn', 'id', 'ur', 'ja', 'vi', 'te', 'ko', 'uk', 'sr', 'sk']
+// The desktop's locales: `--desktop <dir>`, else MILLIDA_PC_LOCALES, else the PC checkout next to this one.
 const DESKTOP = process.argv.includes('--desktop')
   ? process.argv[process.argv.indexOf('--desktop') + 1]!
-  : join(ROOT, '..', 'millida-launcher', 'src', 'i18n', 'locales')
+  : process.env.MILLIDA_PC_LOCALES || join(ROOT, '..', 'millida-launcher', 'src', 'i18n', 'locales')
 const CHECK = process.argv.includes('--check')
 
 const CALL = /(?<![\w.])(?:tr|trKey)\(\s*(?:"""([\s\S]*?)"""|"((?:[^"\\\n]|\\.)*)")/g

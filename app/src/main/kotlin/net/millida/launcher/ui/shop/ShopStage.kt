@@ -221,6 +221,7 @@ internal fun ShopStage(
                         onPlus = { if (shop.tier != null) acts.onManage() else acts.onPlusSheet() },
                         onElapsed = { shopModel.retry(ShopSection.DAILY) },
                         extra = passExtra(shop, model),
+                        streak = StreakActs(shopModel::restoreFire, shopModel::fireOutSeen, shopModel::markFireOutSeen),
                     )
                 })
             } else {
@@ -254,10 +255,18 @@ internal fun ShopStage(
             }
             group("day", tr("Скидки дня"), day.day.refreshAt, dayCards(day))
             val night = day.nightMarket
-            if (night != null) group("night", tr("Ночной рынок"), night.endsAt, night.cards.map { it to ShopSource.NIGHT })
+            if (night != null) group("night", nightTitle(night), night.endsAt, night.cards.map { it to ShopSource.NIGHT })
             group("wish", tr("Хочу"), null, wishedCards(day))
         }
         StageTab.BONUSES -> buildList {
+            val eventAchievements = shop.progress.data?.achievements.orEmpty().filter { it.group == "newyear" }
+            if (eventAchievements.isNotEmpty()) add(StageCard("ny-achievements", BLOCK_W) { EventAchievementsCard(eventAchievements) })
+            add(StageCard("elf-letter", BLOCK_W) { ElfLetterCard(model = model.elfLetter, onOpen = { model.elfLetter.openSheet() }) })
+            when (val weekly = shop.weekly.data) {
+                is WeeklyAny.Path -> add(StageCard("weekly", BLOCK_W) { WeeklyPathCard(weekly.path, weeklyActs(shop, model)) })
+                is WeeklyAny.Parcel -> add(StageCard("weekly", BLOCK_W) { WeeklyParcelCard(weekly.parcel, weeklyActs(shop, model)) })
+                else -> Unit
+            }
             val play = shop.play.data
             if (play != null && play.limit > 0) {
                 add(StageCard("bonus", PASS_W - 120.dp) {
@@ -277,22 +286,8 @@ internal fun ShopStage(
                     )
                 })
             }
-            shop.telegram?.let { telegram ->
-                add(StageCard("telegram", BLOCK_W) {
-                    TelegramBlock(telegram, shop.isBusy("telegram"), onOpen = shopModel::openChecked, onClaim = shopModel::claimTelegram)
-                })
-            }
-            shop.discord?.let { discord ->
-                add(StageCard("discord", BLOCK_W) {
-                    DiscordBlock(
-                        discord,
-                        busy = shop.isBusy("discord"),
-                        linkBusy = shop.isBusy("discord-link"),
-                        onLink = shopModel::linkDiscord,
-                        onOpen = shopModel::openChecked,
-                        onClaim = shopModel::claimDiscord,
-                    )
-                })
+            if (shownTasks(shop).isNotEmpty()) {
+                add(StageCard("tasks", BLOCK_W) { TasksBlock(shop, shopModel) })
             }
             add(StageCard("become", BLOCK_W) { CreatorBecomeBanner(onBecome = shopModel::becomeCreator) })
             add(StageCard("support", BLOCK_W) {

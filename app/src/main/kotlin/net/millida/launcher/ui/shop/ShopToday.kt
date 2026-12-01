@@ -24,6 +24,7 @@ import net.millida.launcher.core.rubies.RubyItem
 import net.millida.launcher.core.rubies.ShopCard
 import net.millida.launcher.core.rubies.ShopDay
 import net.millida.launcher.core.rubies.ShopSource
+import net.millida.launcher.core.rubies.payablePrice
 import net.millida.launcher.ui.MButtonSize
 import net.millida.launcher.ui.MCardRail
 import net.millida.launcher.ui.MDayClock
@@ -109,6 +110,11 @@ internal fun SaleTile(card: ShopCard, source: ShopSource, acts: SaleActs, modifi
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            // A started item: the collected fragments, which is where the «finish» price comes from.
+            val fragments = card.fragments
+            if (!card.owned && fragments != null && fragments.have > 0 && fragments.need > 0) {
+                FragBar(fragments.have, fragments.need, rarity, 0, Modifier.fillMaxWidth())
+            }
             if (card.owned) {
                 MSecondaryButton(tr("Надеть"), onClick = { acts.onWear(item) }, modifier = Modifier.fillMaxWidth(), size = MButtonSize.Small)
             } else {
@@ -135,6 +141,11 @@ internal fun PriceButton(
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         val icon = if (shards) MIcons.shard else MIcons.ruby
         val affordable = balance == null || price <= balance
+        if (!shards && !payablePrice(price)) {
+            // The service sent 0 for a paid piece: «◆0» would lie, the charge would be real.
+            MSecondaryButton(tr("Цена уточняется"), onClick = {}, modifier = Modifier.weight(1f), size = size, enabled = false)
+            return@Row
+        }
         if (affordable) {
             MPrimaryButton(groupDigits(price), onClick = onClick, modifier = Modifier.weight(1f), icon = icon, size = size, loading = busy, enabled = enabled)
         } else {

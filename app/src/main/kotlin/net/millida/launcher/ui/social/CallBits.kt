@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +49,7 @@ import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.ui.MAvatar
 import net.millida.launcher.ui.MButtonSize
 import net.millida.launcher.ui.MDangerButton
+import net.millida.launcher.ui.MIcon
 import net.millida.launcher.ui.MIconButton
 import net.millida.launcher.ui.MIcons
 import net.millida.launcher.ui.MPrimaryButton
@@ -84,6 +88,8 @@ internal fun CallLayer(state: UiState, model: LauncherViewModel) {
     }
 
     val accept = rememberMicGate(model) { center.accept() }
+    // The voice panel folds into a small pill in the corner and stays folded until opened again.
+    var collapsed by rememberSaveable { mutableStateOf(false) }
 
     Box(
         Modifier
@@ -106,7 +112,11 @@ internal fun CallLayer(state: UiState, model: LauncherViewModel) {
                 onDecline = center::decline,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-            else -> CallBar(call = call, center = center, modifier = Modifier.align(Alignment.TopCenter))
+            else -> if (collapsed) {
+                VoicePill(call = call, center = center, onExpand = { collapsed = false }, modifier = Modifier.align(Alignment.TopEnd))
+            } else {
+                CallBar(call = call, center = center, onCollapse = { collapsed = true }, modifier = Modifier.align(Alignment.TopCenter))
+            }
         }
     }
 }
@@ -189,7 +199,7 @@ private fun RoomInviteCard(invite: RoomInvite, onJoin: () -> Unit, onDismiss: ()
 }
 
 @Composable
-private fun CallBar(call: CallUiState, center: CallCenter, modifier: Modifier = Modifier) {
+private fun CallBar(call: CallUiState, center: CallCenter, onCollapse: () -> Unit, modifier: Modifier = Modifier) {
     val colors = millida
     val line = callStateLine(call)
     Column(
@@ -207,7 +217,9 @@ private fun CallBar(call: CallUiState, center: CallCenter, modifier: Modifier = 
                 Text(call.title, style = MillidaType.rowTitle, color = colors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(line, style = MillidaType.small, color = colors.fgSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            MIconButton(MIcons.chevronUp, onClick = onCollapse, label = tr("Свернуть"))
         }
+        if (call.mode == CallMode.ROOM && call.status == CallStatus.ACTIVE) VoicePeople(call)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             MIconButton(
                 if (call.muted) MIcons.micOff else MIcons.mic,
@@ -227,7 +239,7 @@ private fun CallBar(call: CallUiState, center: CallCenter, modifier: Modifier = 
                 tint = if (call.speaker) colors.accentText else colors.fgSubtle,
                 label = if (call.speaker) tr("Выключить громкую связь") else tr("Громкая связь"),
             )
-            if (call.mode == CallMode.ROOM) {
+            if (call.mode == CallMode.ROOM && !call.party) {
                 MIconButton(MIcons.bell, onClick = { center.ringRoom(call.roomId) }, label = tr("Позвать остальных"))
             }
             Spacer(Modifier.weight(1f))
@@ -262,4 +274,68 @@ private fun callStateLine(call: CallUiState): String {
         if (call.peerMuted) add(tr("без микрофона"))
     }
     return parts.joinToString(" · ")
+}
+
+/** Everyone in the conversation, the player first: a crossed microphone for whoever is muted. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoicePeople(call: CallUiState) {
+    val colors = millida
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        VoiceChip(tr("Ты"), muted = call.muted, deafened = call.deafened)
+        call.parts.forEach { part -> VoiceChip(part.nick, muted = part.muted, deafened = part.deafened) }
+        if (call.parts.isEmpty()) Text(tr("Пока никого — позови друзей"), style = MillidaType.small, color = colors.fgFaint)
+    }
+}
+
+@Composable
+private fun VoiceChip(nick: String, muted: Boolean, deafened: Boolean) {
+    val colors = millida
+    Row(
+        Modifier
+            .pixelSurface(colors.surface2, MillidaCut.badge)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MIcon(
+            when {
+                deafened -> MIcons.headsetOff
+                muted -> MIcons.micOff
+                else -> MIcons.mic
+            },
+            size = 12.dp,
+            color = if (muted || deafened) colors.danger else colors.accentText,
+        )
+        Text(nick, style = MillidaType.small, color = colors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp))
+    }
+}
+
+/** The folded panel: the microphone at a glance and one tap to mute; the rest opens the full panel. */
+@Composable
+private fun VoicePill(call: CallUiState, center: CallCenter, onExpand: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = millida
+    Row(
+        modifier
+            .pixelSurface(colors.raised, MillidaCut.plate, colors.plateFrame())
+            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MIconButton(
+            if (call.muted) MIcons.micOff else MIcons.mic,
+            onClick = center::toggleMute,
+            tint = if (call.muted) colors.danger else colors.accentText,
+            label = if (call.muted) tr("Включить микрофон") else tr("Выключить микрофон"),
+        )
+        Text(
+            if (call.mode == CallMode.ROOM) tr("{0} в разговоре", call.parts.size + 1) else call.title,
+            style = MillidaType.small.copy(fontWeight = FontWeight.Bold),
+            color = colors.fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 140.dp),
+        )
+        MIconButton(MIcons.chevronDown, onClick = onExpand, label = tr("Развернуть"))
+    }
 }

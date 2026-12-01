@@ -131,7 +131,11 @@ internal fun SetCard(set: ShopSet, way: SetColorway, acts: SetActs, onOpen: () -
     ) {
         Box(Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClickLabel = set.title, onClick = onOpen)) {
             SetCollage(way, tone, 150.dp)
-            if (!way.complete && way.discountPct > 0) DiscountBadge(way.discountPct, Modifier.align(Alignment.TopStart).padding(6.dp))
+            Column(Modifier.align(Alignment.TopStart).padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!way.complete && way.discountPct > 0) DiscountBadge(way.discountPct)
+                // December's sets run out on a date (contract 24.11, section 5).
+                set.endsAt?.let { ends -> SecClock(ends) {} }
+            }
             Box(
                 Modifier
                     .align(Alignment.TopEnd)
@@ -166,7 +170,8 @@ internal fun SetsRail(sets: List<ShopSet>?, picks: Map<String, String>, acts: Se
         MSkeleton(height = 300.dp, modifier = modifier)
         return
     }
-    MCardRail(entries = sets, key = { it.id }, label = tr("Наборы"), modifier = modifier, cardWidth = SET_CARD_WIDTH) { set ->
+    // Bundles first, as on the desktop: the winter look leads December's rail.
+    MCardRail(entries = sets.sortedByDescending { it.bundle }, key = { it.id }, label = tr("Наборы"), modifier = modifier, cardWidth = SET_CARD_WIDTH) { set ->
         val way = set.colorways.firstOrNull { it.name == picks[set.id] } ?: set.defaultWay
         if (way != null) SetCard(set, way, acts) { onOpen(set) }
     }

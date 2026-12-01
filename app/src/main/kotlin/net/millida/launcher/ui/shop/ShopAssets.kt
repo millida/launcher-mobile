@@ -100,9 +100,11 @@ private val PLUS_BADGE = listOf("#####.##", "#.....##", "#.....##", "#..##..#", 
 /** The mod's badge before a nick (millida-mod BadgeMark): green for the launcher, the same mark with a closed corner in gold for PLUS. */
 @Composable
 internal fun BadgeGlyph(plus: Boolean, size: Dp, modifier: Modifier = Modifier) {
-    val rows = if (plus) PLUS_BADGE else LAUNCHER_BADGE
-    val ink = if (plus) MillidaPixel.badgeGold else MillidaPixel.badgeGreen
-    val shade = if (plus) MillidaPixel.badgeGoldShade else MillidaPixel.badgeGreenShade
+    // From 1 December to 20 January the mod shows a snowflake instead of the mark (contract 24.11, section 2).
+    val snow = LocalFestive.current
+    val rows = if (snow) SNOWFLAKE_BADGE else if (plus) PLUS_BADGE else LAUNCHER_BADGE
+    val ink = if (snow) (if (plus) SNOW_PLUS else SNOW_LAUNCHER) else if (plus) MillidaPixel.badgeGold else MillidaPixel.badgeGreen
+    val shade = if (snow) Color(ink.red / 4f, ink.green / 4f, ink.blue / 4f) else if (plus) MillidaPixel.badgeGoldShade else MillidaPixel.badgeGreenShade
     Canvas(modifier.size(size)) {
         val cell = this.size.width / 9f
         for (pass in 0..1) {
@@ -116,6 +118,22 @@ internal fun BadgeGlyph(plus: Boolean, size: Dp, modifier: Modifier = Modifier) 
         }
     }
 }
+
+private val SNOWFLAKE_BADGE = listOf(
+    "...##...",
+    ".#.##.#.",
+    "..####..",
+    "########",
+    "########",
+    "..####..",
+    ".#.##.#.",
+    "...##...",
+)
+private val SNOW_LAUNCHER = Color(0xFF5ACE66)
+private val SNOW_PLUS = Color(0xFFDEAE3C)
+
+/** The festive season is on: name tags wear the snowflake. Provided once over the whole window. */
+internal val LocalFestive = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** A Minecraft name tag: the translucent black plate, the game font, the badge before the nick. */
 @Composable

@@ -140,6 +140,34 @@ object ModDependencies {
         }.sortedByDescending { it.requiredBy.size }
     }
 
+    /**
+     * The enabled mods that need [jarName] (desktop deps.rs `dependents`): switching
+     * it off would stop them from starting, so the player is asked first. Empty
+     * for a jar that is not a Fabric mod, or that nothing depends on.
+     */
+    fun dependents(modsDir: File, jarName: String): List<String> {
+        val target = File(modsDir, jarName).takeIf { it.isFile } ?: return emptyList()
+        val described = runCatching { describe(target) }.getOrNull() ?: return emptyList()
+        val ids = described.provides + described.id
+        val jars = modsDir.listFiles { file -> file.isFile && file.name.endsWith(JAR, ignoreCase = true) && file.name != jarName }.orEmpty()
+        val others = jars.mapNotNull { jar -> runCatching { describe(jar) }.getOrNull() }
+        // Another mod that provides the same id keeps the dependency satisfied.
+        if (others.any { mod -> ids.any { it == mod.id || it in mod.provides } }) return emptyList()
+        return others.filter { mod -> mod.depends.any { it in ids } }.map { shown(it.name.ifBlank { it.id }) }.distinct().sorted()
+    }
+
+    /** One jar's place in the graph: what it is (id and provides), what it needs, its shown name. */
+    data class Node(val ids: Set<String>, val depends: Set<String>, val name: String)
+
+    /** Every Fabric jar in [modsDir] (enabled or `.disabled`) by file name; unreadable jars are left out. */
+    fun graph(modsDir: File): Map<String, Node> {
+        val jars = modsDir.listFiles { file -> file.isFile && (file.name.endsWith(JAR, ignoreCase = true) || file.name.endsWith("$JAR.disabled", ignoreCase = true)) }.orEmpty()
+        return jars.mapNotNull { jar ->
+            val mod = runCatching { describe(jar) }.getOrNull() ?: return@mapNotNull null
+            jar.name.removeSuffix(".disabled") to Node(mod.provides + mod.id, mod.depends, shown(mod.name.ifBlank { mod.id }))
+        }.toMap()
+    }
+
     /** A mod's name is its author's text and ends up in a dialog: one short line of it. */
     private fun shown(name: String): String = name.replace(UNPRINTABLE, " ").trim().take(NAME_MAX_CHARS)
 

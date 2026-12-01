@@ -11,13 +11,13 @@ import net.millida.launcher.core.rubies.DiscordReward
 import net.millida.launcher.core.rubies.PlusStatus
 import net.millida.launcher.core.rubies.RubiesClient
 import net.millida.launcher.core.rubies.RubiesError
-import net.millida.launcher.core.rubies.SocialStep
+import net.millida.launcher.core.rubies.SocialTasks
+import net.millida.launcher.core.rubies.TaskOpened
+import net.millida.launcher.core.rubies.TaskStep
 import net.millida.launcher.core.rubies.TelegramReward
 import net.millida.launcher.core.rubies.discordInvite
-import net.millida.launcher.core.rubies.discordStep
 import net.millida.launcher.core.rubies.freshRequestId
 import net.millida.launcher.core.rubies.telegramLink
-import net.millida.launcher.core.rubies.telegramStep
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -247,17 +247,20 @@ class ShopFeedClientTest {
 
     @Test
     fun `шаги наград Telegram и Discord`() {
+        val none = TaskOpened()
         val telegram = listOf(
-            null to SocialStep.HIDDEN,
-            TelegramReward(available = true, amount = 50, claimed = true) to SocialStep.HIDDEN,
-            TelegramReward(available = false, amount = 50) to SocialStep.HIDDEN,
-            TelegramReward(available = true, amount = 0) to SocialStep.HIDDEN,
-            TelegramReward(available = true, amount = 50, linked = false) to SocialStep.LINK,
-            TelegramReward(available = true, amount = 50, linked = true) to SocialStep.JOIN,
+            Triple(null, none, TaskStep.HIDDEN),
+            Triple(TelegramReward(available = true, amount = 50, claimed = true), none, TaskStep.HIDDEN),
+            Triple(TelegramReward(available = false, amount = 50), none, TaskStep.HIDDEN),
+            Triple(TelegramReward(available = true, amount = 0), none, TaskStep.HIDDEN),
+            Triple(TelegramReward(available = true, amount = 50, linked = false), none, TaskStep.LINK),
+            Triple(TelegramReward(available = true, amount = 50, linked = false), TaskOpened(link = true), TaskStep.LINK_WAIT),
+            Triple(TelegramReward(available = true, amount = 50, linked = true), none, TaskStep.JOIN),
+            Triple(TelegramReward(available = true, amount = 50, linked = true), TaskOpened(join = true), TaskStep.CHECK),
         )
-        for ((view, step) in telegram) assertEquals("Telegram: $view", step, telegramStep(view))
-        assertEquals("забранная награда Discord прячется", SocialStep.HIDDEN, discordStep(DiscordReward(available = true, amount = 50, claimed = true)))
-        assertEquals(SocialStep.LINK, discordStep(DiscordReward(available = true, amount = 50)))
+        for ((view, opened, step) in telegram) assertEquals("Telegram: $view $opened", step, SocialTasks.step(view, opened))
+        assertEquals("забранная награда Discord прячется", TaskStep.HIDDEN, SocialTasks.step(DiscordReward(available = true, amount = 50, claimed = true), none))
+        assertEquals(TaskStep.LINK, SocialTasks.step(DiscordReward(available = true, amount = 50), none))
     }
 
     @Test

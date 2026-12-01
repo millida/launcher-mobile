@@ -2,6 +2,7 @@ package net.millida.launcher.core
 
 import net.millida.launcher.core.runtime.ExitHook
 import net.millida.launcher.core.runtime.GameEnd
+import net.millida.launcher.core.runtime.ShutdownWatchdog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +28,16 @@ class GameEndTest {
                 GameEnd.of(case.code, case.signal, case.crashReported),
             )
         }
+    }
+
+    @Test
+    fun `the shutdown watchdog of 26_2 after a drawn frame is a clean end, anything else with -8 is not`() {
+        assertTrue(ShutdownWatchdog.matches(-8, false, true, ""))
+        assertTrue(ShutdownWatchdog.matches(-8, false, true, "Description: Client shutdown from post-main\njava.lang.Error: Watchdog"))
+        assertFalse("a game that never drew did not close, it died", ShutdownWatchdog.matches(-8, false, false, ""))
+        assertFalse("another code", ShutdownWatchdog.matches(-1, false, true, ""))
+        assertFalse("a real crash report", ShutdownWatchdog.matches(-8, false, true, "Description: Rendering screen"))
+        assertEquals(GameEnd(true, "exit_-8"), GameEnd.of(-8, false, crashReported = true, shutdownWatchdog = true))
     }
 
     @Test

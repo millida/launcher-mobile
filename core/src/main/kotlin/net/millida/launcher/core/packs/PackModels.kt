@@ -19,6 +19,7 @@ enum class PackSource(val id: String) {
     MILLIDA_CODE("millida-code"),
     MILLIDA_MIRROR("millida-mirror"),
     FILE("file"),
+    FTB("ftb"),
 }
 
 /**
@@ -82,6 +83,9 @@ object PackHosts {
         "cdn.millida.net",
         // The catalogue mirror hands out the same copies under this name too.
         "cdn.millida.trade",
+        // Feed The Beast packs keep their files here (desktop ftb.rs FILE_HOSTS); each file is checked by its sha1.
+        "files.feed-the-beast.com",
+        "cdn.feed-the-beast.com",
     )
 
     fun hostOf(url: String): Pair<String, String>? {

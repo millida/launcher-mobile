@@ -88,7 +88,8 @@ private const val UPDATABLE_PREVIEW = 3
 private val SEARCH_WORDS get() = mapOf(
     "look" to tr("Язык интерфейса") + " language " + tr("Внешний вид Тема Тёмная Светлая Авто Цвет кнопок акцент Тема лаунчера PLUS Diamond премиум золото алмаз") + " " +
         tr("Фон главной обои картинка свой фон галерея Живые обои Случайный фон Иконка приложения значок ярлык") + " " +
-        tr("Искра Пламя Аметист Легенда Золото Алмаз Анимация Персонаж танцует Живой фон"),
+        tr("Искра Пламя Аметист Легенда Золото Алмаз Анимация Персонаж танцует Живой фон") + " " +
+        tr("Доступность") + " " + tr("Размер интерфейса") + " " + tr("Высокий контраст"),
     "sound" to tr("Звук и вибрация Звуки Minecraft интерфейса клики тишина уведомления Громкость Вибрация"),
     "lobby" to tr("Лобби Музыка сейчас радио включить выключить Включать при запуске мелодия фоновая") + " " +
         tr("Громкость радио Гайд по лаунчеру обучение тур подсказки помощь"),
@@ -409,6 +410,24 @@ private fun LookSection(state: UiState, model: LauncherViewModel, modifier: Modi
         AppIconPicker(lookState.icon, lookState.access, onPick = { icon -> look.pickIcon(icon, model) })
         Spacer(Modifier.height(16.dp))
         AnimationSettings(state, model)
+        Spacer(Modifier.height(16.dp))
+        if (state.festive != null) {
+            SettingHead(tr("Новогодняя тема"))
+            MSwitchRow(tr("Снег"), null, state.festiveSnow, model::setFestiveSnow)
+            MSwitchRow(tr("Новогодняя музыка"), null, state.festiveMusic, model::setFestiveMusic)
+            Spacer(Modifier.height(16.dp))
+        }
+        SettingHead(tr("Доступность"))
+        Spacer(Modifier.height(8.dp))
+        SettingHint(tr("Размер интерфейса"))
+        Spacer(Modifier.height(6.dp))
+        MSegmented(
+            options = Prefs.TEXT_SCALES,
+            selected = state.textScale,
+            onSelect = model::setTextScale,
+            label = { "$it%" },
+        )
+        MSwitchRow(tr("Высокий контраст"), null, state.highContrast, model::setHighContrast)
     }
 }
 
@@ -559,6 +578,20 @@ private fun GameSection(state: UiState, model: LauncherViewModel, onPickRenderer
             tr("Лёгкие настройки — меньше артефактов"),
             state.safeGraphics,
             model::setSafeGraphics,
+        )
+        MDivider()
+        MSwitchRow(
+            tr("Лёгкий режим"),
+            tr("Меньше дальность и частицы — реже закрывает система"),
+            state.liteMode,
+            model::setLiteMode,
+        )
+        MDivider()
+        MSwitchRow(
+            tr("Тестирование"),
+            tr("Бета-версии раньше всех"),
+            state.testing,
+            model::setTesting,
         )
         MDivider()
         FriendsOverlaySwitch()
@@ -778,6 +811,8 @@ private fun UpdateSection(state: UiState, model: LauncherViewModel, modifier: Mo
     SettingsSection(tr("ОБНОВЛЕНИЯ"), modifier) {
         SettingHead("Millida Mobile", state.appVersion)
         Spacer(Modifier.height(6.dp))
+        SettingHint(tr("Не является официальным продуктом Minecraft. Не одобрено Mojang или Microsoft и не связано с ними. Minecraft — товарный знак Mojang Synergies AB / Microsoft; все права на игру принадлежат их владельцам."))
+        Spacer(Modifier.height(10.dp))
         if (!BuildConfig.SELF_UPDATE) {
             SettingHint(tr("Обновления приходят через RuStore"))
             Spacer(Modifier.height(10.dp))
@@ -823,6 +858,11 @@ private fun UpdateSection(state: UiState, model: LauncherViewModel, modifier: Mo
                 Spacer(Modifier.height(10.dp))
                 checkButton()
             }
+            UpdateVerdict.Unconfirmed -> {
+                SettingHint(tr("Не получилось проверить обновления — попробуй позже"))
+                Spacer(Modifier.height(10.dp))
+                checkButton()
+            }
             is UpdateVerdict.Rejected -> {
                 SettingHint(verdict.reason)
                 Spacer(Modifier.height(10.dp))
@@ -841,6 +881,7 @@ private fun StorageSection(state: UiState, model: LauncherViewModel, modifier: M
     val clear = rememberTrackedAction()
     val scan = rememberTrackedAction()
     val dedupe = rememberTrackedAction()
+    val logs = rememberTrackedAction()
     var confirmClear by remember { mutableStateOf(false) }
     val idle = state.busy == null
     val found = state.duplicateGroups > 0
@@ -858,6 +899,24 @@ private fun StorageSection(state: UiState, model: LauncherViewModel, modifier: M
                 icon = MIcons.trash,
                 enabled = idle && state.cacheBytes > 0,
             )
+        }
+        Spacer(Modifier.height(12.dp))
+        MDivider()
+        Spacer(Modifier.height(12.dp))
+        SettingHead(tr("Логи"), if (state.oldLogBytes > 0) humanSize(state.oldLogBytes) else null)
+        SettingHint(tr("Логи и отчёты о вылетах старше 14 дней во всех сборках"))
+        Spacer(Modifier.height(10.dp))
+        if (state.oldLogBytes > 0) {
+            MSecondaryButton(
+                tr("Удалить старые логи · {size}", humanSize(state.oldLogBytes)),
+                onClick = { logs.start { model.cleanOldLogs() } },
+                icon = MIcons.trash,
+                size = MButtonSize.Small,
+                enabled = idle,
+                loading = logs.running,
+            )
+        } else {
+            SettingHint(tr("Старых логов нет"))
         }
         Spacer(Modifier.height(12.dp))
         MDivider()

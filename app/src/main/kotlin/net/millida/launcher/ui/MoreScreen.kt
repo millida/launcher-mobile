@@ -13,14 +13,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.millida.launcher.Area
 import net.millida.launcher.LauncherViewModel
 import net.millida.launcher.Screen
@@ -85,6 +93,8 @@ fun MoreScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
         screen = Screen.SETTINGS,
     )
     val open: (HubEntry) -> Unit = { entry -> model.open(entry.screen) }
+    var newsOpen by remember { mutableStateOf(false) }
+    if (newsOpen) McNewsSheet(model, onDismiss = { newsOpen = false })
 
     MScreen(modifier = modifier, title = tr("Ещё"), spacing = HUB_GAP) {
         item(key = "more-account") {
@@ -116,6 +126,9 @@ fun MoreScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
         }
         item(key = "more-premium") {
             SlotTile(premiumEntry(), open, stepIn())
+        }
+        item(key = "more-news") {
+            MListRow(title = tr("Новости Minecraft"), icon = MIcons.book, onClick = { newsOpen = true }, modifier = stepIn())
         }
         item(key = "more-version") {
             Text(
@@ -307,5 +320,43 @@ private fun SlotTile(entry: HubEntry, onOpen: (HubEntry) -> Unit, modifier: Modi
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** Minecraft news from Mojang's feed (desktop McNews): newest first, «Читать» opens the article. */
+@Composable
+private fun McNewsSheet(model: LauncherViewModel, onDismiss: () -> Unit) {
+    val colors = millida
+    val context = LocalContext.current
+    var items by remember { mutableStateOf<List<net.millida.launcher.core.news.McNewsItem>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    LaunchedEffect(attempt) {
+        error = null
+        try {
+            items = withContext(Dispatchers.IO) { model.mcNews.load() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: Exception) {
+            error = tr("Новости не загрузились: {error}", failed.message.orEmpty())
+        }
+    }
+    MBottomSheet(onDismiss = onDismiss, title = tr("Новости Minecraft")) {
+        val list = items
+        when {
+            error != null -> MErrorCard(error.orEmpty(), onRetry = { attempt++ })
+            list == null -> MBusyCard(label = tr("Загружаем"), progress = null)
+            list.isEmpty() -> Text(tr("Новостей пока нет"), style = MillidaType.body, color = colors.fgMuted)
+            else -> list.forEachIndexed { index, news ->
+                if (index > 0) MDivider()
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    news.image?.let { MRemoteImage(url = it, icon = MIcons.image, modifier = Modifier.fillMaxWidth().height(140.dp), shape = MillidaShape.control) }
+                    Text(news.title, style = MillidaType.rowTitle, color = colors.fg)
+                    if (news.date.isNotBlank()) Text(news.date.take(10), style = MillidaType.small, color = colors.fgFaint)
+                    if (news.text.isNotBlank()) Text(news.text, style = MillidaType.small, color = colors.fgMuted)
+                    news.link?.let { link -> MTextButton(tr("Читать"), onClick = { model.openLinkOrNotice(context, link) }, trailingIcon = MIcons.externalLink) }
+                }
+            }
+        }
     }
 }

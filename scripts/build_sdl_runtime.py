@@ -265,7 +265,10 @@ SDL_PATCHES = [
     (
         "src/video/android/SDL_androidwindow.c",
         "    if (Android_Window) {\n        result = SDL_SetError(\"Android only supports one window\");\n        goto endfunction;\n    }\n",
-        "    if (Android_Window && (window->flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_UTILITY))) {\n"
+        "    /* Millida: a utility window never takes the surface, even when it comes first:\n"
+        "       Minecraft 26.3 opens its hidden utility window before the game window, and the\n"
+        "       game window then drew into a pbuffer nobody sees. */\n"
+        "    if ((window->flags & SDL_WINDOW_UTILITY) || (Android_Window && (window->flags & SDL_WINDOW_HIDDEN))) {\n"
         "        result = Android_CreateOffscreenWindow(_this, window);\n"
         "        goto endfunction;\n"
         "    }\n\n"
@@ -286,6 +289,23 @@ SDL_PATCHES = [
         "        window->internal = NULL;\n"
         "    }\n\n"
         "    if (window == Android_Window) {\n        Android_Window = NULL;\n",
+    ),
+    (
+        "src/video/android/SDL_androidwindow.c",
+        "    window->internal = data;\n    Android_Window = window;\n",
+        "    window->internal = data;\n    Android_Window = window;\n\n"
+        "    /* Millida: the size above is written straight into the window, so SDL never reports\n"
+        "       it and a game keeps the size it asked for. Minecraft 26.3 then reads touches against\n"
+        "       854x480 and every tap in a menu lands somewhere else. */\n"
+        "    {\n"
+        "        SDL_Event resized;\n"
+        "        SDL_zero(resized);\n"
+        "        resized.type = SDL_EVENT_WINDOW_RESIZED;\n"
+        "        resized.window.windowID = window->id;\n"
+        "        resized.window.data1 = window->w;\n"
+        "        resized.window.data2 = window->h;\n"
+        "        SDL_PushEvent(&resized);\n"
+        "    }\n",
     ),
 ]
 

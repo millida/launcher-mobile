@@ -51,6 +51,7 @@ import net.millida.launcher.core.profile.Profile
 import net.millida.launcher.ui.LocalReducedMotion
 import net.millida.launcher.ui.MButton
 import net.millida.launcher.ui.MButtonSize
+import net.millida.launcher.ui.MSecondaryButton
 import net.millida.launcher.ui.MButtonVariant
 import net.millida.launcher.ui.MChip
 import net.millida.launcher.ui.MIcon
@@ -164,6 +165,7 @@ internal fun PlayBlock(
     onPlay: () -> Unit,
     modifier: Modifier = Modifier,
     onCancel: (() -> Unit)? = null,
+    onControls: (() -> Unit)? = null,
 ) {
     val colors = millida
     val busy = state.busy
@@ -176,6 +178,16 @@ internal fun PlayBlock(
                 icon = MIcons.play,
                 size = MButtonSize.Large,
             )
+            if (onControls != null) {
+                Spacer(Modifier.height(10.dp))
+                MSecondaryButton(
+                    tr("Управление"),
+                    onClick = onControls,
+                    modifier = Modifier.fillMaxWidth(),
+                    icon = MIcons.grid,
+                    size = MButtonSize.Small,
+                )
+            }
         } else {
             MButton(
                 text = busy,

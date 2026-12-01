@@ -178,7 +178,8 @@ private fun ChestCell(chest: PendingChest, enabled: Boolean, modifier: Modifier 
             .padding(start = 6.dp, end = 6.dp, top = 10.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        ChestShot(chest.tier, null, Modifier.size(60.dp))
+        // A winter chest (December play chests) is the common one in frost white.
+        ChestShot(chest.tier, if (chest.theme == "newyear" && chest.tier == "COMMON") WINTER_TINT else null, Modifier.size(60.dp))
         Spacer(Modifier.height(6.dp))
         Text(
             chestName(chest.tier),

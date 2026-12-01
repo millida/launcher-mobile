@@ -1,5 +1,7 @@
 package net.millida.launcher.core.update
 
+import net.millida.launcher.core.i18n.tr
+
 /** What to do with a downloaded, verified package right now. */
 enum class InstallMoment {
     /** Hand the package to the installer. */
@@ -63,4 +65,27 @@ object UpdatePolicy {
      * ran in the background then waits for that tap, and the tap installs at once.
      */
     fun startsInstall(manual: Boolean, silent: Boolean): Boolean = manual || silent
+
+    /**
+     * A tap on «Обновить» that ended at the "install unknown apps" switch is still the
+     * player's request: coming back with the switch on carries it on, so he is not asked
+     * to tap a second time. Back without the switch, the request keeps waiting.
+     */
+    fun resumesInstall(sentToSettings: Boolean, canInstall: Boolean): Boolean = sentToSettings && canInstall
+
+    /**
+     * Samsung's Auto Blocker turns down an install from outside the store, and the session
+     * comes back aborted exactly as if the player had said no: on those phones the notice
+     * names the switch, since there is no other sign of it.
+     */
+    fun abortedText(manufacturer: String): String =
+        if (manufacturer.equals(SAMSUNG, ignoreCase = true)) {
+            tr("Установка отменена. Если ты её не отменял, выключи автоблокировщик: Настройки → Безопасность и конфиденциальность → Автоблокировщик, затем нажми «Обновить» снова")
+        } else {
+            tr("Установка отменена")
+        }
+
+    fun abortedIsError(manufacturer: String): Boolean = manufacturer.equals(SAMSUNG, ignoreCase = true)
+
+    private const val SAMSUNG = "samsung"
 }

@@ -12,6 +12,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,11 +28,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -82,13 +87,23 @@ private fun onboardingSteps(bundled: Boolean, accentTone: MHeroTone): List<Onboa
 
 /** The first run: what the launcher does by itself and where things live. */
 @Composable
-fun Onboarding(bundledRuntime: Boolean, onDone: () -> Unit, onTour: (() -> Unit)? = null) {
+fun Onboarding(
+    bundledRuntime: Boolean,
+    onDone: () -> Unit,
+    onTour: (() -> Unit)? = null,
+    stats: Boolean = true,
+    onStats: (Boolean) -> Unit = {},
+    onAnswers: (Map<String, String>) -> Unit = {},
+) {
     val colors = millida
     val accentTone = MHeroTone.server(colors.accent)
     val steps = remember(bundledRuntime, accentTone) { onboardingSteps(bundledRuntime, accentTone) }
-    val pager = rememberPagerState(pageCount = { steps.size })
+    // The last page is the optional survey (desktop OnboardingSurvey): three questions and the statistics switch.
+    val pager = rememberPagerState(pageCount = { steps.size + 1 })
     val scope = rememberCoroutineScope()
-    val last = pager.currentPage == steps.lastIndex
+    val last = pager.currentPage == steps.size
+    val answers = remember { mutableStateMapOf<String, String>() }
+    val finish: (() -> Unit) -> () -> Unit = { then -> { onAnswers(answers.toMap()); then() } }
 
     BackHandler(enabled = pager.currentPage > 0) {
         scope.launch { pager.animateScrollToPage(pager.currentPage - 1) }
@@ -110,7 +125,7 @@ fun Onboarding(bundledRuntime: Boolean, onDone: () -> Unit, onTour: (() -> Unit)
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BrandLockup(signSize = 22.dp, color = colors.fg, modifier = Modifier.weight(1f))
-                if (!last) MTextButton(tr("Пропустить"), onClick = onDone)
+                if (!last) MTextButton(tr("Пропустить"), onClick = finish(onDone))
             }
             HorizontalPager(
                 state = pager,
@@ -118,7 +133,11 @@ fun Onboarding(bundledRuntime: Boolean, onDone: () -> Unit, onTour: (() -> Unit)
                     .weight(1f)
                     .fillMaxWidth(),
             ) { page ->
-                StepPage(steps[page], current = page == pager.currentPage)
+                if (page < steps.size) {
+                    StepPage(steps[page], current = page == pager.currentPage)
+                } else {
+                    SurveyPage(answers, stats, onStats)
+                }
             }
             Column(
                 Modifier
@@ -126,13 +145,13 @@ fun Onboarding(bundledRuntime: Boolean, onDone: () -> Unit, onTour: (() -> Unit)
                     .padding(start = screenPadding, end = screenPadding, bottom = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ProgressSquares(count = steps.size, current = pager.currentPage)
+                ProgressSquares(count = steps.size + 1, current = pager.currentPage)
                 Spacer(Modifier.height(20.dp))
                 MPrimaryButton(
                     text = if (last) tr("Начать") else tr("Дальше"),
                     onClick = {
                         if (last) {
-                            onDone()
+                            finish(onDone)()
                         } else {
                             scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
                         }
@@ -145,7 +164,7 @@ fun Onboarding(bundledRuntime: Boolean, onDone: () -> Unit, onTour: (() -> Unit)
                 )
                 if (last && onTour != null) {
                     Spacer(Modifier.height(8.dp))
-                    MTextButton(tr("Показать лобби"), onClick = onTour, icon = MIcons.info)
+                    MTextButton(tr("Показать лобби"), onClick = finish(onTour), icon = MIcons.info)
                 }
             }
         }
@@ -250,4 +269,38 @@ private fun ProgressSquare(on: Boolean) {
             .size(width = stretch, height = 10.dp)
             .pixelSurface(if (on) colors.accent else colors.borderStrong, 2.dp),
     )
+}
+
+private class SurveyQuestion(val key: String, val title: String, val options: List<Pair<String, String>>)
+
+/** Three optional questions; a second tap takes the answer back. Answers leave only with the statistics on. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SurveyPage(answers: MutableMap<String, String>, stats: Boolean, onStats: (Boolean) -> Unit) {
+    val colors = millida
+    val questions = listOf(
+        SurveyQuestion("heard", tr("Откуда узнал о Millida?"), listOf("youtube" to "YouTube", "tiktok" to "TikTok", "friends" to tr("От друзей"), "search" to tr("Поиск"), "other" to tr("Другое"))),
+        SurveyQuestion("plays", tr("Во что больше играешь?"), listOf("survival" to tr("Выживание"), "mods" to tr("Моды и сборки"), "servers" to tr("Сервера"), "pvp" to "PvP", "build" to tr("Строю"))),
+        SurveyQuestion("license", tr("Есть лицензия Minecraft?"), listOf("yes" to tr("Есть"), "no" to tr("Нет"), "unsure" to tr("Не знаю"))),
+    )
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = screenPadding, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(tr("Пара вопросов"), style = MillidaType.screenTitle, color = colors.fg)
+        for (question in questions) {
+            Text(question.title, style = MillidaType.rowTitle, color = colors.fg)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((value, label) in question.options) {
+                    MChip(label, selected = answers[question.key] == value, onClick = {
+                        if (answers[question.key] == value) answers.remove(question.key) else answers[question.key] = value
+                    })
+                }
+            }
+        }
+        MSwitchRow(tr("Статистика использования"), tr("Версия, железо, вылеты, нажатия. Без паролей и файлов"), stats, onStats)
+    }
 }

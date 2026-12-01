@@ -368,6 +368,18 @@ internal suspend fun importWallpaper(context: Context, uri: Uri): File = withCon
     }
 }
 
+/** A picture from the wallpaper library, kept on disk like an own one so it works offline. */
+internal suspend fun saveWallpaperBytes(context: Context, bytes: ByteArray): File = withContext(Dispatchers.IO) {
+    val folder = File(context.filesDir, WALLPAPER_FOLDER)
+    if (!folder.isDirectory && !folder.mkdirs()) throw IOException(tr("Нет места под картинку — освободи память и повтори"))
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException(tr("Файл не похож на изображение"))
+    val target = File(folder, "wallpaper-${System.currentTimeMillis()}.img")
+    target.writeBytes(bytes)
+    target
+}
+
 internal suspend fun discardWallpaper(context: Context, path: String) {
     if (path.isBlank()) return
     withContext(Dispatchers.IO) {

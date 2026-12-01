@@ -32,6 +32,7 @@ import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.links.MillidaLink
 import net.millida.launcher.core.packs.CatalogPackCard
 import net.millida.launcher.core.packs.PackAccessDenied
+import net.millida.launcher.core.packs.PackContents
 import net.millida.launcher.core.packs.PackUpdates
 import net.millida.launcher.core.packs.PhoneCard
 import net.millida.launcher.core.packs.PhoneFit
@@ -52,6 +53,10 @@ data class MillidaDetail(
     val versions: List<String> = emptyList(),
     val loaders: List<String> = emptyList(),
     val packOnly: Boolean = false,
+    /** «Состав»: asked on tap, from the archive's table of contents. */
+    val contents: PackContents? = null,
+    val contentsLoading: Boolean = false,
+    val contentsFailed: Boolean = false,
 ) {
     val cover: String? get() = pack?.cover?.takeIf { it.isNotBlank() } ?: item?.cover ?: card?.cover
     val icon: String? get() = item?.icon ?: card?.icon
@@ -318,6 +323,27 @@ class MillidaShelfModel(
     fun open(card: MillidaCard) {
         mutable.update { it.copy(detail = MillidaDetail(card.slug, card.title, card = card)) }
         loadDetail()
+    }
+
+    /** The pack's mods, resource packs and shaders before it is downloaded; nothing is fetched until asked. */
+    fun loadContents() {
+        val detail = mutable.value.detail ?: return
+        val fileId = detail.pack?.clientFileId?.takeIf { it.isNotBlank() } ?: return
+        if (detail.contentsLoading) return
+        mutable.update { s -> s.copy(detail = s.detail?.takeIf { it.slug == detail.slug }?.copy(contentsLoading = true, contentsFailed = false)) }
+        scope.launch {
+            val entries = try {
+                withContext(Dispatchers.IO) { container.packApi.catalogPackIndex(fileId) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                null
+            }
+            mutable.update { s ->
+                val current = s.detail?.takeIf { it.slug == detail.slug } ?: return@update s
+                s.copy(detail = current.copy(contents = entries?.let(PackContents::of), contentsLoading = false, contentsFailed = entries == null))
+            }
+        }
     }
 
     fun openFromLink(link: MillidaLink.Install) {

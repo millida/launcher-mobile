@@ -99,6 +99,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 private const val TIP_MS = 5_000L
+private const val CONTROLS_HINT_MS = 7_000L
 
 private val TIPS get() = listOf(
     tr("Держи палец на месте — так копают блоки"),
@@ -158,6 +159,21 @@ fun GameHostScreen(
     val typingFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val playing = state.running && !state.booting
+    // «Управление» on the build screen: open the layout editor as soon as the game is up.
+    LaunchedEffect(playing) {
+        if (playing && ControlsEntry.take()) editing = true
+    }
+    // First run: one line, once, saying where the buttons are moved.
+    var controlsHint by remember { mutableStateOf(false) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        val prefs = Prefs(context)
+        if (prefs.controlsHintSeen) return@LaunchedEffect
+        prefs.controlsHintSeen = true
+        controlsHint = true
+        delay(CONTROLS_HINT_MS)
+        controlsHint = false
+    }
     val friendsEnabled = remember { Prefs(context).friendsOverlay }
     val friends = rememberFriendsBridge(friendsEnabled)
     var friendsOpen by remember { mutableStateOf(false) }
@@ -385,6 +401,21 @@ fun GameHostScreen(
             )
         }
 
+        if (playing && !editing && controlsHint && touchControls) {
+            Text(
+                tr("Кнопки двигаются: Меню → Настроить управление"),
+                style = MillidaType.small,
+                color = millida.fg,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+                    .pixelSurface(millida.raised, MillidaCut.plate, millida.plateFrame())
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+
         if (playing && !editing && hudProfiles.legacyNote) {
             LegacyHudNote(
                 onRestore = { model.updateHudProfiles(hudProfiles.restoreLegacy()) },
@@ -416,7 +447,11 @@ fun GameHostScreen(
                     selectedControl = null
                     editLayout(hud.remove(id))
                 },
-                onAdd = { control -> editLayout(hud.add(control)) },
+                onAdd = { control ->
+                    val next = hud.spawn(control)
+                    editLayout(next)
+                    selectedControl = next.controls.last().id
+                },
                 canUndo = hudHistory.canUndo,
                 onUndo = ::undoHud,
                 snap = snapToGrid,
@@ -1083,8 +1118,18 @@ private fun FinishedPanel(
                 Text(reason, style = MillidaType.body, color = colors.fgMuted)
             }
 
+            val culprits = if (failed) state.modFix else emptyList()
+            culprits.filter { !it.missingOnly }.forEach { Text(it.text(), style = MillidaType.small, color = colors.fgMuted) }
+
             MButtonRow {
-                if (failed && state.retryHelps) {
+                if (culprits.isNotEmpty()) {
+                    MPrimaryButton(
+                        tr("Выключить") + ": " + culprits.joinToString { it.name },
+                        onClick = { model.disableCulprits(onRelaunch) },
+                        icon = MIcons.refresh,
+                    )
+                    MSecondaryButton(tr("Отправить отчёт"), onClick = { model.shareReport() }, icon = MIcons.share)
+                } else if (failed && state.retryHelps) {
                     MPrimaryButton(tr("Ещё раз"), onClick = onRelaunch, icon = MIcons.refresh)
                     MSecondaryButton(tr("Отправить отчёт"), onClick = { model.shareReport() }, icon = MIcons.share)
                 } else if (failed) {

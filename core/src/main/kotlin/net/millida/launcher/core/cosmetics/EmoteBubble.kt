@@ -37,7 +37,21 @@ object EmoteBubble {
         Mood.WOW to Regex("wow|shock|scare|surpr|удив|испуг|шок"),
     )
 
-    fun mood(name: String): Mood {
+    /** Moods the name guesses wrong: «Нелюбовь» reads as hearts by the word, and it is sadness. */
+    private val BY_CODE: Map<String, Mood> = mapOf(
+        "MOG" to Mood.COOL,
+        "SHE_BUGGING" to Mood.COOL,
+        "KNIGHT_KITTEN" to Mood.COOL,
+        "SURF_PIBBLE" to Mood.COOL,
+        "RUNWAY_WALK" to Mood.COOL,
+        "TAKE_PHONE" to Mood.COOL,
+        "NELUBOV" to Mood.SAD,
+        "NIHIL_PENGUIN" to Mood.SAD,
+        "MANIAC_DANCE" to Mood.WOW,
+    )
+
+    fun mood(name: String, code: String? = null): Mood {
+        code?.let { BY_CODE[it] }?.let { return it }
         val lower = name.lowercase()
         return RULES.firstOrNull { (_, rule) -> rule.containsMatchIn(lower) }?.first ?: Mood.HAPPY
     }

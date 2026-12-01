@@ -44,6 +44,9 @@ class GameActivity : ComponentActivity() {
     /** "Play again" keeps the Bedrock translator: the next game connects through it too. */
     private var relaunching = false
 
+    /** The game is running, so its foreground service has to stand: raised again on every return to the screen. */
+    private var serviceWanted = false
+
     /** The answer changes nothing here: the voice chat opens the microphone later and finds it allowed or not. */
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
@@ -61,7 +64,10 @@ class GameActivity : ComponentActivity() {
 
         ExitTrap.attach(this)
         val result = readResult(intent)
-        if (result == null) GameKeepAliveService.start(this, tr("Игра запущена"))
+        if (result == null) {
+            serviceWanted = true
+            GameKeepAliveService.start(this, tr("Игра запущена"))
+        }
 
         val prefs = Prefs(this)
         val themeMode = prefs.themeMode
@@ -185,7 +191,29 @@ class GameActivity : ComponentActivity() {
         finish()
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (serviceWanted) GameKeepAliveService.ensure(this, tr("Игра запущена"))
+    }
+
+    /**
+     * 27-30.11.2026: the system took the game away on 1 298 starts of 3 days (15.2% at under 3 GB of
+     * memory). When the screen goes behind another app the process turns into a cached one and is the
+     * first to go, so the foreground service is raised again at that moment, and the launcher's side
+     * of the process gives its own heap back; the Java machine of the game is not reachable from here.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (!serviceWanted) return
+        if (level >= TRIM_MEMORY_UI_HIDDEN) GameKeepAliveService.ensure(this, tr("Игра запущена"))
+        if (level >= TRIM_MEMORY_UI_HIDDEN || level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+            model.noteTrim(level, GameKeepAliveService.confirmed)
+            Runtime.getRuntime().gc()
+        }
+    }
+
     private fun releaseServices() {
+        serviceWanted = false
         GameKeepAliveService.stop(this)
         if (!relaunching) BedrockProxyService.stop(this)
     }

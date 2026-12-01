@@ -126,6 +126,11 @@ data class WeeklyPath(
     val plus: Boolean = false,
     val plusHoursBoost: Double = 0.0,
     val boost: WeeklyBoost? = null,
+    /** `workshop` — «Мастерская Деда Мороза» (contract 24.11, section 8). */
+    val theme: String? = null,
+    val collected: List<String> = emptyList(),
+    /** Every workshop item collected: a gold colourway of one of them to pick. */
+    val gold: WeeklyGold? = null,
 ) {
     val prizeStep: WeeklyStep? get() = steps.firstOrNull { it.reward.kind == "ITEM" }
     val done: Boolean get() = need > 0 && stars >= need
@@ -139,6 +144,12 @@ data class WeeklyStepClaim(
     val shards: Long = 0,
     val granted: WeeklyReward = WeeklyReward(),
 )
+
+@Serializable
+data class WeeklyGold(val choices: List<RubyItem> = emptyList())
+
+@Serializable
+data class WeeklyGoldResult(val path: WeeklyPath = WeeklyPath(), val granted: RubyItem = RubyItem())
 
 @Serializable
 data class WeeklyBoostResult(val path: WeeklyPath = WeeklyPath(), val balance: Long = 0)

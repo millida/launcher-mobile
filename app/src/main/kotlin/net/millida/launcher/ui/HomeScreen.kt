@@ -38,6 +38,7 @@ import net.millida.launcher.ui.character.characterLookOf
 import net.millida.launcher.ui.home.BuildHero
 import net.millida.launcher.ui.home.BuildMenuSheet
 import net.millida.launcher.ui.home.shelfNeighbours
+import net.millida.launcher.ui.shop.ElfLetterOverlay
 import net.millida.launcher.ui.home.FirstBuildHero
 import net.millida.launcher.ui.home.HubTiles
 import net.millida.launcher.ui.home.JoinServerSheet
@@ -89,6 +90,8 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
     val support by model.support.state.collectAsStateWithLifecycle()
     var creating by rememberSaveable { mutableStateOf(false) }
     var createPreset by rememberSaveable { mutableStateOf<String?>(null) }
+    var createLoader by rememberSaveable { mutableStateOf<String?>(null) }
+    var createName by rememberSaveable { mutableStateOf<String?>(null) }
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -97,6 +100,14 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
         if (state.millidaSignedIn && state.gameProfile == null && !state.isLoading(Area.SKINS)) model.loadSkins()
     }
     LaunchedEffect(Unit) { model.lobby.loadTopServers() }
+    // The New Year calendar opens by itself once a day while it holds a reward (desktop calendarAuto).
+    LaunchedEffect(shop.daily.data) {
+        kotlinx.coroutines.delay(1_800)
+        if (model.shop.calendarDue()) {
+            model.open(Screen.SHOP)
+            model.shop.focusPass()
+        }
+    }
     LaunchedEffect(Unit) {
         model.hub.ensureLoaded()
         model.premium.ensureShowcase()
@@ -110,12 +121,16 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
 
     val openCreate: (String?) -> Unit = { preset ->
         createPreset = preset
+        createLoader = null
+        createName = null
         creating = true
         model.lobby.loadVersions()
     }
     LaunchedEffect(lobby.createAsk) {
         val ask = model.lobby.consumeCreate() ?: return@LaunchedEffect
         openCreate(ask.version)
+        createLoader = ask.loader
+        createName = ask.name
     }
     val active = activeBuild(state, lobby)
     val playOwn: () -> Unit = {
@@ -155,6 +170,11 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
                 },
                 onOpen = { model.openBuild(active) },
                 onCancel = model::cancelPlay,
+                onControls = {
+                    ControlsEntry.request()
+                    model.selectBuild(active)
+                    model.play(active)
+                },
             )
         }
     }
@@ -166,6 +186,7 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
             onShop = { model.open(Screen.SHOP) },
             onCharacter = { model.open(Screen.SKINS) },
             onHosting = { model.open(Screen.HOSTING) },
+            elf = model.elfLetter,
         )
     }
     val shelves: LazyListScope.() -> Unit = {
@@ -377,6 +398,11 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
 
     JoinServerSheet(state = state, model = model, onCreateBuild = openCreate)
 
+    ElfLetterOverlay(
+        model = model.elfLetter,
+        catalog = model.cosmeticWardrobe.state.collectAsStateWithLifecycle().value.catalog.items,
+    )
+
     val menuProfile = state.profiles.firstOrNull { it.id == menuFor }
     if (menuProfile != null) {
         val (earlier, later) = shelfNeighbours(state.profiles, lobby, menuProfile.id)
@@ -429,6 +455,8 @@ fun HomeScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
             versionsError = lobby.versionsError,
             onRetryVersions = model.lobby::retryVersions,
             preset = createPreset,
+            presetLoader = createLoader,
+            presetName = createName,
         )
     }
 }
@@ -448,17 +476,19 @@ internal fun CreateProfileSheet(
     versionsError: String? = null,
     onRetryVersions: (() -> Unit)? = null,
     preset: String? = null,
+    presetLoader: String? = null,
+    presetName: String? = null,
 ) {
     val colors = millida
     val source = versions.ifEmpty { state.versions }
-    var name by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf(presetName.orEmpty()) }
     val phone = state.phoneVersions
     var version by rememberSaveable { mutableStateOf(preset ?: phone.recommended(state.versions)?.id.orEmpty()) }
     // The list can arrive after the sheet opened: the newest version is not the one a phone plays.
     LaunchedEffect(source, phone) {
         if (version.isEmpty()) phone.recommended(source)?.let { version = it.id }
     }
-    var loader by rememberSaveable { mutableStateOf(LoaderKind.VANILLA) }
+    var loader by rememberSaveable { mutableStateOf(LoaderKind.entries.firstOrNull { it.id == presetLoader } ?: LoaderKind.VANILLA) }
     var query by rememberSaveable { mutableStateOf("") }
     var snapshots by rememberSaveable { mutableStateOf(false) }
     var shown by rememberSaveable { mutableIntStateOf(VERSION_PAGE) }

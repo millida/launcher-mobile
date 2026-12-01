@@ -19,6 +19,7 @@ import org.junit.Test
  * | цена 0 или нет цены                          | не в счёте: служба ответит «не продаётся»             |
  * | одна вещь дважды                             | одна строка                                           |
  * | баланс неизвестен / хватает / не хватает     | нехватка 0 / 0 / разница                              |
+ * | цены службы: своя / не продаётся / 0 / число | в счёте только с ценой службы, сумма по ней            |
  * | куплено на занятый слот                      | старая вещь снята, новая надета с расцветкой по умолч.|
  */
 class WardrobeBillTest {
@@ -90,5 +91,26 @@ class WardrobeBillTest {
         for (case in cases) {
             assertEquals(case.why, case.after, WardrobeBill.dressAfter(case.worn, case.bought))
         }
+    }
+
+    @Test
+    fun `счёт по цене службы`() {
+        val local = WardrobeBill.of(listOf(item("CAP"), item("WINGS", slot = "BACK", price = 250), item("MASK", slot = "FACE")), emptySet())
+        data class Case(val quotes: Map<String, Long?>, val ids: List<String>, val total: Long, val why: String)
+
+        val cases = listOf(
+            Case(mapOf("CAP" to 60L, "WINGS" to 200L, "MASK" to 100L), listOf("CAP", "WINGS", "MASK"), 360, "скидка PLUS и фрагменты — по числу службы, не по своей формуле"),
+            Case(mapOf("CAP" to 60L, "WINGS" to null, "MASK" to 100L), listOf("CAP", "MASK"), 160, "уже своя или снята с продажи — из счёта"),
+            Case(mapOf("CAP" to 0L, "WINGS" to 200L), listOf("WINGS"), 200, "цена 0 — сбой данных, не продаём; без ответа — тоже"),
+            Case(emptyMap(), emptyList(), 0, "служба ничего не назвала — продавать нечего"),
+        )
+        for (case in cases) {
+            val bill = local.quoted(case.quotes)
+            assertEquals(case.why, case.ids, bill.items.map { it.id })
+            assertEquals(case.why, case.total, bill.total)
+            assertEquals(case.why, case.ids.associateWith { case.quotes[it] }, bill.prices)
+        }
+        assertEquals("местный счёт ещё не сверен со службой", false, local.isQuoted)
+        assertEquals(true, local.quoted(mapOf("CAP" to 60L, "WINGS" to 200L, "MASK" to 100L)).isQuoted)
     }
 }

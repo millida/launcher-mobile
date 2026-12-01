@@ -17,6 +17,9 @@ object HubTileCopy {
      * waits in the shop; [skinSeen] - the skin tile was opened once;
      * [hostedCount] - the player's own servers.
      */
+    /** «Письмо эльфам» на плитке лобби: сюда ведёт, пока письмо не отправлено (ElfTile.tsx). */
+    fun elfLetter(): Copy = Copy(tr("Письмо эльфам"), tr("Написать"), ribbon = null, alert = true)
+
     fun of(kind: Kind, bonusReady: Boolean, shopNew: Boolean, skinSeen: Boolean, hostedCount: Int): Copy = when (kind) {
         Kind.SHOP -> {
             val gift = shopNew || bonusReady

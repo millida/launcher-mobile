@@ -20,6 +20,11 @@ class GameKeepAliveService : Service() {
 
     private var title = tr("Игра запущена")
 
+    override fun onDestroy() {
+        confirmed = false
+        super.onDestroy()
+    }
+
     override fun onCreate() {
         super.onCreate()
         prepareChannel()
@@ -37,6 +42,7 @@ class GameKeepAliveService : Service() {
 
     override fun onTimeout(startId: Int) {
         Log.w(TAG, "система ограничила время службы — снимаем передний план")
+        confirmed = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -49,6 +55,7 @@ class GameKeepAliveService : Service() {
         }
         return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(), type)
+            confirmed = true
             true
         } catch (denied: Throwable) {
             // Refused starts (app already in the background, missing permission)
@@ -80,6 +87,20 @@ class GameKeepAliveService : Service() {
         private const val CHANNEL_ID = "millida-game"
         private const val NOTIFICATION_ID = 4501
         const val EXTRA_TITLE = "title"
+
+        /** True while the system has accepted the service as a foreground one: the game process is then protected. */
+        @Volatile
+        var confirmed: Boolean = false
+            private set
+
+        /**
+         * The start in onCreate is the only one, and a refused or timed-out service stayed dead for the whole
+         * game. The visible game screen may start it again, so a game that went to the background is protected.
+         */
+        fun ensure(context: Context, title: String): Boolean {
+            if (!confirmed) start(context, title)
+            return confirmed
+        }
 
         fun start(context: Context, title: String) {
             val intent = Intent(context, GameKeepAliveService::class.java).putExtra(EXTRA_TITLE, title)

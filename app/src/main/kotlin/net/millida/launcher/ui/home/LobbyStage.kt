@@ -522,6 +522,8 @@ internal fun LobbyStage(
                     .background(MillidaPixel.textShadow),
             )
         }
+        // The New Year over the scene and behind the figure (desktop FestiveLayer): snow, a garland, fireworks on the 31st.
+        state.festive?.let { festive -> FestiveLayer(festive, snow = state.festiveSnow, modifier = Modifier.fillMaxSize()) }
         if (window == null) {
             Column(
                 Modifier
@@ -624,6 +626,17 @@ private val LOBBY_EMOTES = listOf(
     "EVIL_LAUGH",
     "BOW",
     "WHEW",
+    // Trends (November 2026). Not the wild dance (its reach leaves the frame), the penguin (walks away) or the pibble (board underfoot).
+    "MOG",
+    "SHOULDER_BOUNCE",
+    "LAST_DANCE",
+    "TAKE_PHONE",
+    "NELUBOV",
+    "MURMULI",
+    "SHE_BUGGING",
+    "VIELLEICHT",
+    "KNIGHT_KITTEN",
+    "RUNWAY_WALK",
 )
 
 private const val FIRST_SHOW_MIN_MS = 1_200L
@@ -741,7 +754,7 @@ private class BubbleGate {
         val now = SystemClock.uptimeMillis()
         if (!EmoteBubble.due(now, nextAt, Random.nextDouble())) return null
         nextAt = EmoteBubble.nextAt(now, Random.nextDouble())
-        val mood = EmoteBubble.mood("${item.name} ${item.animation}")
+        val mood = EmoteBubble.mood("${item.name} ${item.animation}", item.id)
         val id = EmoteBubble.emoji(mood, lastId) { Random.nextInt(it) }
         lastId = id
         return Speech(id, now)

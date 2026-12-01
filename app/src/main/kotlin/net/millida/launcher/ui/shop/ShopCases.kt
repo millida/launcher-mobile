@@ -68,9 +68,14 @@ private const val HEADS_URL = "https://api.millida.net/v2/heads/avatar/"
 
 internal class CaseChest(val tier: String, val tint: Int?)
 
+/** Winter chests and the New Year case: frost white. */
+internal const val WINTER_TINT = 0xE9EEFF
+
 /** Each case wears one of the chest models recoloured to its own tint, the desktop's map; an unknown case is the common chest. */
 internal fun caseChest(id: String): CaseChest = when (id.lowercase()) {
     "shards", "wings" -> CaseChest("COMMON", 0xE9EEFF)
+    // The New Year case: the common chest in frost white (desktop 7488618e).
+    "newyear" -> CaseChest("COMMON", WINTER_TINT)
     "flame" -> CaseChest("RARE", 0xFF6A1A)
     "dark" -> CaseChest("EPIC", null)
     "future" -> CaseChest("RARE", null)
@@ -197,6 +202,9 @@ internal fun CaseCard(case: ShopCase, free: Boolean, acts: CaseActs, modifier: M
                     if (acts.ofDayPct > 0) DiscountBadge(acts.ofDayPct)
                     SecClock(acts.refreshAt, acts.onEnd)
                 }
+            } else {
+                // A timed case (the New Year one, until 10 January) shows its own clock.
+                case.endsAt?.let { ends -> Box(Modifier.align(Alignment.TopEnd)) { SecClock(ends, acts.onEnd) } }
             }
         }
         GuaranteeChip(case)

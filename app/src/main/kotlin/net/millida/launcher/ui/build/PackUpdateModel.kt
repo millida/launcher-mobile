@@ -14,6 +14,7 @@ import net.millida.launcher.Container
 import net.millida.launcher.core.catalog.MillidaCatalog
 import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.packs.MirroredPackFile
+import net.millida.launcher.core.packs.PackAutoPass
 import net.millida.launcher.core.packs.PackAutoUpdate
 import net.millida.launcher.core.packs.PackEdits
 import net.millida.launcher.core.packs.PackOriginStore
@@ -89,6 +90,55 @@ class PackUpdateModel(
         }
         val offer = container.packs.findUpdate(profile, mirror)
         return PackUpdateState(profileId = profile.id, offer = offer, auto = auto, edited = edited, mirror = mirror)
+    }
+
+    /** Versions the background already failed to bring: they wait for «Играть». */
+    private val failedAttempts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var passing = false
+
+    /**
+     * One background pass over the builds that update by themselves (desktop
+     * packAutoUpdate.ts), through the same job «Играть» runs, so a press right
+     * after a release finds the build ready or follows the download under way.
+     * Runs only while the launcher is on screen, so never over a running game.
+     */
+    fun autoPass(profiles: List<Profile>) {
+        if (passing) return
+        passing = true
+        scope.launch {
+            try {
+                for (profile in profiles) {
+                    val state = try {
+                        withContext(Dispatchers.IO) { check(profile) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        continue
+                    }
+                    val offer = state.offer?.takeIf { it.route == PackUpdateRoute.MILLIDA_CATALOG }
+                    val attempt = PackAutoPass.attempt(profile.id, offer?.versionId.orEmpty())
+                    val skip = PackAutoPass.skip(
+                        allowed = state.auto?.on == true,
+                        due = offer != null,
+                        lastPlayedAt = profile.lastPlayedAt,
+                        now = System.currentTimeMillis(),
+                        metered = container.cellularGate.metered(),
+                        busy = catalog.state.value.modpack != null,
+                        failed = attempt in failedAttempts,
+                    )
+                    if (skip != null) continue
+                    if (mutable.value.profileId != profile.id) mutable.update { state }
+                    failedAttempts += attempt
+                    if (!start(profile, then = { failedAttempts -= attempt })) failedAttempts -= attempt
+                    // One download at a time: the next build waits for the next pass.
+                    return@launch
+                }
+            } finally {
+                passing = false
+            }
+        }
     }
 
     fun ask() = mutable.update { if (it.offer != null) it.copy(asking = true) else it }

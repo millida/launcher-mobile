@@ -26,12 +26,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.millida.launcher.Area
+import net.millida.launcher.BisectUi
 import net.millida.launcher.LauncherViewModel
 import net.millida.launcher.UiState
 import net.millida.launcher.core.catalog.ContentKind
+import net.millida.launcher.core.content.BisectNext
+import net.millida.launcher.core.content.ModBisect
 import net.millida.launcher.core.content.SafetyReport
 import net.millida.launcher.core.content.SafetyVerdict
 import net.millida.launcher.core.content.UpdatePlan
@@ -39,6 +45,7 @@ import net.millida.launcher.core.cosmetics.CosmeticsModStatus
 import net.millida.launcher.core.cosmetics.SkinDiagnosis
 import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.profile.ContentFile
+import net.millida.launcher.core.profile.ModList
 import net.millida.launcher.core.profile.Profile
 import net.millida.launcher.ui.LocalWideLayout
 import net.millida.launcher.ui.MBadge
@@ -58,6 +65,7 @@ import net.millida.launcher.ui.MPrimaryButton
 import net.millida.launcher.ui.MSecondaryButton
 import net.millida.launcher.ui.MSegmented
 import net.millida.launcher.ui.MSkeletonRow
+import net.millida.launcher.ui.MTextButton
 import net.millida.launcher.ui.MToggle
 import net.millida.launcher.ui.MillidaCut
 import net.millida.launcher.ui.MillidaIcon
@@ -112,6 +120,9 @@ internal fun LazyListScope.contentTab(
 ) {
     val kind = state.buildKind
     val busy = state.busy != null
+    state.bisect?.takeIf { it.profileId == profile.id }?.let { search ->
+        item(key = "content:bisect", contentType = "card") { BisectCard(search, model) }
+    }
     item(key = "content:kinds", contentType = "kinds") {
         if (LocalWideLayout.current) {
             MSegmented(
@@ -238,6 +249,27 @@ private fun ContentActions(
             onClick = { model.scanSafety(profile) },
             enabled = !busy,
             icon = MIcons.shield,
+            size = MButtonSize.Small,
+        )
+        if (model.ui.value.bisect?.profileId != profile.id) {
+            MSecondaryButton(
+                tr("Найти мод, из-за которого вылет"),
+                onClick = { model.bisectStart() },
+                enabled = !busy,
+                icon = MIcons.search,
+                size = MButtonSize.Small,
+            )
+        }
+        val clipboard = LocalClipboardManager.current
+        MSecondaryButton(
+            tr("Скопировать список модов"),
+            onClick = {
+                // Names and versions only, with the game and loader on top: for support, Discord or a friend.
+                val mods = model.ui.value.buildContent.filter { it.kind == ContentKind.MOD }
+                clipboard.setText(AnnotatedString(ModList.format(profile, mods)))
+                model.notice(tr("{label} скопирован", tr("Список модов")))
+            },
+            icon = MIcons.copy,
             size = MButtonSize.Small,
         )
     }
@@ -534,6 +566,57 @@ private fun SafetyCard(profile: Profile, report: SafetyReport, busy: Boolean, mo
                 icon = MIcons.shield,
                 size = MButtonSize.Small,
             )
+        }
+    }
+}
+
+/** «Поиск мода-виновника» (desktop BisectWizard): run, say whether it crashed, the suspects halve. */
+@Composable
+private fun BisectCard(search: BisectUi, model: LauncherViewModel) {
+    val colors = millida
+    val state = search.state
+    fun title(file: String) = state.titles[file] ?: file
+    MCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+        Text(tr("Поиск мода-виновника"), style = MillidaType.rowTitle.copy(fontWeight = FontWeight.Black), color = colors.fg)
+        Spacer(Modifier.height(6.dp))
+        when (val next = search.next) {
+            is BisectNext.Test -> {
+                Text(tr("На время проверки выключено модов: {n}. Запусти игру и посмотри, вылетит ли она.", state.snapshot.size - (state.crashing.size - next.off.size)), style = MillidaType.small, color = colors.fgMuted)
+                Text(tr("Подозреваемых: {n}. Осталось запусков: не больше {k}.", state.suspects.size, ModBisect.runsLeft(state.suspects.size)), style = MillidaType.small, color = colors.fgSubtle)
+                Spacer(Modifier.height(10.dp))
+                MButtonRow {
+                    MPrimaryButton(tr("Вылетело"), onClick = { model.bisectAnswer(crashed = true) }, size = MButtonSize.Small)
+                    MSecondaryButton(tr("Запустилось"), onClick = { model.bisectAnswer(crashed = false) }, size = MButtonSize.Small)
+                    MTextButton(tr("Прервать"), onClick = { model.bisectFinish() })
+                }
+            }
+            is BisectNext.Found -> {
+                Text(
+                    if (state.verified) {
+                        tr("Виновник — «{mod}»: без него сборка запускается.", title(next.file))
+                    } else {
+                        tr("Скорее всего, виновник — «{mod}». Можно проверить: запустить сборку без него одного.", title(next.file))
+                    },
+                    style = MillidaType.body,
+                    color = colors.fg,
+                )
+                Spacer(Modifier.height(10.dp))
+                MButtonRow {
+                    MPrimaryButton(tr("Выключить его"), onClick = { model.bisectFinish(disable = next.file) }, size = MButtonSize.Small)
+                    if (!state.verified) MSecondaryButton(tr("Проверить без него"), onClick = { model.bisectVerify() }, size = MButtonSize.Small)
+                    MSecondaryButton(tr("Вернуть всё как было"), onClick = { model.bisectFinish() }, size = MButtonSize.Small)
+                }
+            }
+            is BisectNext.Stuck -> {
+                Text(tr("Дальше не сузить: оставшиеся моды нужны друг другу — {list}.", next.left.joinToString(", ") { title(it) }), style = MillidaType.small, color = colors.fgMuted)
+                Spacer(Modifier.height(10.dp))
+                MSecondaryButton(tr("Вернуть всё как было"), onClick = { model.bisectFinish() }, size = MButtonSize.Small)
+            }
+            BisectNext.NotMods -> {
+                Text(tr("Без подозреваемых модов игра всё равно вылетает — похоже, дело не в модах. Попробуй «Починить сборку» или напиши в поддержку."), style = MillidaType.small, color = colors.fgMuted)
+                Spacer(Modifier.height(10.dp))
+                MSecondaryButton(tr("Вернуть всё как было"), onClick = { model.bisectFinish() }, size = MButtonSize.Small)
+            }
         }
     }
 }

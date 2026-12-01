@@ -184,7 +184,8 @@ class Downloader(
                 direct(other)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (mirrorError: Exception) {
+                error.addSuppressed(mirrorError)
                 throw error
             }
             if (host != null) {
@@ -333,6 +334,9 @@ class Downloader(
                 lastError = error
             } catch (error: IOException) {
                 lastError = error
+                // The name does not resolve and the mirror can be asked instead: waiting out
+                // the backoff here only delays the file (and thousands of assets) by minutes.
+                if (NetworkFaults.unknownHost(error) != null && mirrorOf(url) != null) break
             }
             if (progressed() > before && resumes < MAX_RESUMES) {
                 resumes++

@@ -66,6 +66,8 @@ data class CallUiState(
     val speaker: Boolean = true,
     val volume: Int = 100,
     val parts: List<CallParticipant> = emptyList(),
+    /** The party's voice rather than a group's: other endpoints, and nobody to ring. */
+    val party: Boolean = false,
 ) {
     val title: String get() = if (mode == CallMode.ROOM) roomTitle.ifEmpty { tr("Группа") } else peerNick.ifEmpty { tr("Друг") }
 
@@ -215,6 +217,9 @@ class CallCenter private constructor(private val context: Context) {
     }
 
     fun joinRoom(roomId: String, title: String) = VoiceEngine.post { joinRoomVoice(roomId, title) }
+
+    /** The party's voice (desktop fallback joinVoice(partyId, 'Пати', '/party')): the same conversation as a group's. */
+    fun joinParty(partyId: String) = VoiceEngine.post { joinRoomVoice(partyId, tr("Пати"), party = true) }
 
     fun leaveRoom() = VoiceEngine.post { leaveRoomVoice() }
 
@@ -540,14 +545,14 @@ class CallCenter private constructor(private val context: Context) {
      * Group voice is not dialling: the room is always open, a person walks in
      * and sees who is already there. Calling the others is a separate button.
      */
-    private suspend fun joinRoomVoice(roomId: String, title: String) {
+    private suspend fun joinRoomVoice(roomId: String, title: String, party: Boolean = false) {
         if (st.status != CallStatus.IDLE) {
             if (st.mode == CallMode.ROOM && st.roomId == roomId) return
             notice(tr("Сначала заверши текущий разговор"), error = true)
             return
         }
         inviteFlow.value = null
-        set { CallUiState(mode = CallMode.ROOM, status = CallStatus.CONNECTING, callId = roomId, roomId = roomId, roomTitle = title, volume = it.volume, speaker = it.speaker) }
+        set { CallUiState(mode = CallMode.ROOM, status = CallStatus.CONNECTING, callId = roomId, roomId = roomId, roomTitle = title, volume = it.volume, speaker = it.speaker, party = party) }
         val chain = openMicOrFail()
         if (chain == null) {
             reset()
@@ -557,7 +562,7 @@ class CallCenter private constructor(private val context: Context) {
         beginMedia()
         ensurePump()
         val reply = try {
-            withContext(Dispatchers.IO) { client.joinVoice(roomId) }
+            withContext(Dispatchers.IO) { client.joinVoice(roomId, party) }
         } catch (failed: Exception) {
             if (failed is CancellationException) throw failed
             if (st.roomId == roomId) reset()
@@ -581,7 +586,7 @@ class CallCenter private constructor(private val context: Context) {
         val now = st
         if (now.mode != CallMode.ROOM || now.roomId.isEmpty()) return
         try {
-            val reply = withContext(Dispatchers.IO) { client.beatVoice(now.roomId, now.muted, now.deafened) }
+            val reply = withContext(Dispatchers.IO) { client.beatVoice(now.roomId, now.muted, now.deafened, now.party) }
             applyRoster(now.roomId, reply.members)
         } catch (failed: Exception) {
             if (failed is CancellationException) throw failed
@@ -595,7 +600,7 @@ class CallCenter private constructor(private val context: Context) {
         reset()
         ring.start(Ring.ENDED)
         try {
-            withContext(Dispatchers.IO) { client.leaveVoice(now.roomId) }
+            withContext(Dispatchers.IO) { client.leaveVoice(now.roomId, now.party) }
         } catch (failed: Exception) {
             if (failed is CancellationException) throw failed
             Log.w(TAG, "выход из голоса не дошёл: ${failed.message}")

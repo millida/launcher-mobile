@@ -46,6 +46,8 @@ data class CosmeticItem(
     val hides: JsonElement? = null,
     val masks: Map<String, String> = emptyMap(),
     val side: String = "",
+    /** The catalogue's picks (`tags`): `TREND` are the trending emotes, a wardrobe chip and a shop rail. */
+    val tags: List<String> = emptyList(),
 ) {
     val free: Boolean get() = access == "FREE"
 
@@ -257,6 +259,7 @@ class CosmeticCatalog private constructor(
                     if (url.isEmpty()) null else key to url
                 }.toMap(),
                 side = row.text("side"),
+                tags = (row["tags"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()?.takeIf(String::isNotEmpty) },
             )
         }
 
@@ -288,7 +291,12 @@ private fun JsonObject.whole(key: String): Int? =
  * Slots the launcher does not know yet go to the body's "other" chip, so a new
  * catalogue slot is never lost.
  */
-data class CosmeticChip(val key: String, val name: String, val slots: List<String>)
+data class CosmeticChip(val key: String, val name: String, val slots: List<String>, val tag: String? = null) {
+    /** A pick chip (`tag`) shows only the tagged items of its slots. */
+    fun holds(item: CosmeticItem): Boolean = item.slot in slots && (tag == null || tag in item.tags)
+}
+
+const val TREND_TAG = "TREND"
 
 data class CosmeticSection(val key: String, val name: String, val chips: List<CosmeticChip>)
 
@@ -331,6 +339,8 @@ object CosmeticSections {
             tr("Эмоции"),
             listOf(
                 CosmeticChip("EMOTE", tr("Эмоции"), listOf("EMOTE")),
+                // Dances and gestures from the trends: the catalogue tags them `TREND`.
+                CosmeticChip(TREND_TAG, tr("В тренде"), listOf("EMOTE"), tag = TREND_TAG),
                 CosmeticChip("EFFECT", tr("Ауры"), listOf("EFFECT", "AURA", "ICON")),
             ),
         ),

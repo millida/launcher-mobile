@@ -107,6 +107,16 @@ class FabricNeoForgeLoaderTest {
     }
 
     @Test
+    fun `вместо номера пришло имя загрузчика — берётся свежая стабильная сборка`() {
+        routes["/meta/versions/loader/1.21.1"] =
+            """[{"loader":{"version":"0.17.0-beta.1","stable":false}},{"loader":{"version":"0.16.9","stable":true}}]"""
+        routes["/meta/versions/loader/1.21.1/0.16.9/profile/json"] =
+            """{"id":"x","inheritsFrom":"1.21.1","mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient","libraries":[]}"""
+        val id = runBlocking { meta(LoaderKind.FABRIC, layout()).install("1.21.1", "Fabric") }
+        assertEquals("1.21.1-fabric-0.16.9", id)
+    }
+
+    @Test
     fun `неизвестная сборка загрузчика — ошибка, а не пустой профиль`() {
         val layout = layout()
         try {

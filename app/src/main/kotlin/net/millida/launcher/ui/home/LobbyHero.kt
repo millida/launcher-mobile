@@ -74,6 +74,7 @@ internal fun BuildHero(
     onOpen: () -> Unit,
     onCancel: () -> Unit,
     kind: LobbyModeKind = LobbyModeKind.BUILD,
+    onControls: (() -> Unit)? = null,
 ) {
     val colors = millida
     Column(
@@ -94,6 +95,9 @@ internal fun BuildHero(
         Spacer(Modifier.height(10.dp))
         MButtonRow {
             MSecondaryButton(tr("Сборка"), onClick = onOpen, icon = MIcons.settings, size = MButtonSize.Small)
+            if (onControls != null && state.busy == null) {
+                MSecondaryButton(tr("Управление"), onClick = onControls, icon = MIcons.grid, size = MButtonSize.Small)
+            }
         }
     }
 }

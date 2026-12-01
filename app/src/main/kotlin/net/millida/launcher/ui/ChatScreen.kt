@@ -375,6 +375,8 @@ private fun ChatThread(
     val lifted by remember { derivedStateOf { listState.canScrollBackward } }
     val awayFromBottom by remember { derivedStateOf { listState.canScrollForward } }
 
+    var rulesAsk by remember { mutableStateOf(false) }
+
     fun send() {
         val text = draft
         val edit = editing
@@ -390,10 +392,35 @@ private fun ChatThread(
             }
             editing = null
         } else {
+            // The chat rules are accepted once, before the first message; a refusal keeps the text unsent.
+            if (!model.chatRulesAccepted()) {
+                rulesAsk = true
+                return
+            }
             model.social.send(text, replyTo)
             replyTo = null
         }
         draft = ""
+    }
+
+    if (rulesAsk) {
+        MConfirmDialog(
+            title = tr("Правила чатов"),
+            text = listOf(
+                tr("Без оскорблений, угроз и травли."),
+                tr("Без рекламы чужих серверов и ссылок на обман."),
+                tr("Не проси пароли, коды и деньги — администрация их не спрашивает."),
+                tr("Нарушителя можно заблокировать и пожаловаться — за нарушения закрываем доступ к чатам."),
+            ).joinToString("\n"),
+            confirm = tr("Принимаю"),
+            onConfirm = {
+                rulesAsk = false
+                model.acceptChatRules()
+                send()
+            },
+            onDismiss = { rulesAsk = false },
+            danger = false,
+        )
     }
 
     fun sendInvite(address: String, name: String, version: String?) {
@@ -496,6 +523,7 @@ private fun ChatThread(
                                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) model.notice(tr("Координаты скопированы"))
                                 },
                                 room = peer.room,
+                                maskSwears = state.chatFilter,
                             )
                         }
                     }

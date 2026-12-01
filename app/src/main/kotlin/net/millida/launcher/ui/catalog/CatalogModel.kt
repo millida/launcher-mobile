@@ -164,6 +164,9 @@ interface CatalogHost {
 
     fun buildInstalled(profile: Profile)
 
+    /** Holds the process in front while a build installs, so the system does not freeze it in the background; cancel to let go. */
+    fun keepAlive(): Job
+
     fun markPending()
 
     suspend fun loadArea(block: suspend (current: () -> Boolean) -> Unit)
@@ -519,7 +522,6 @@ class CatalogModel(
                     container.contentDependencies.install(
                         container.profiles.directory(profile),
                         ask.plan.missing,
-                        ask.kind,
                     )
                 }
                 rescanInstalled()
@@ -691,6 +693,7 @@ class CatalogModel(
         }
         mutable.update { it.copy(modpack = ModpackJob(key, title, tr("Читаем сборку"))) }
         val began = System.currentTimeMillis()
+        val keepAlive = host.keepAlive()
         scope.launch {
             try {
                 val profile = withContext(Dispatchers.IO) { work { step -> packStep(key, step) } }
@@ -725,6 +728,8 @@ class CatalogModel(
                 if (!onFailure(error)) {
                     host.notice(tr("Сборка «{title}» не поставилась: {0}", title, host.errorText(error).lowerFirst()), true)
                 }
+            } finally {
+                keepAlive.cancel()
             }
         }
         return true

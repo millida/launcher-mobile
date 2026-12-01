@@ -196,6 +196,20 @@ class RuntimeLayerTest {
     }
 
     @Test
+    fun `мост с удалённым после распаковки jar распаковывается заново`() {
+        val layout = GameLayout(temp.newFolder()).also { it.ensure() }
+        val manifest = publish()
+        runBlocking { installer(layout, manifest).installLayer("mobileglues") }
+        val jar = File(layout.runtimes, "bridge/lwjgl-glfw-classes.jar")
+        assertTrue("исходное условие: файл был", jar.delete())
+
+        val layer = runBlocking { installer(layout, manifest).installLayer("mobileglues") }
+
+        assertTrue("мост цел: файл вернулся", jar.isFile)
+        assertTrue(layer.bridgeClasspath.all { it.isFile })
+    }
+
+    @Test
     fun `свой пакет из файла закреплён, встроенный нет`() {
         val bundled = GameLayout(temp.newFolder()).also { it.ensure() }
         RuntimeImport.install(bundled, bundledPack().inputStream())

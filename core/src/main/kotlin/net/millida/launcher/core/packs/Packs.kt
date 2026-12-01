@@ -104,6 +104,64 @@ class Packs(
         return installer.install(content, target, onProgress)
     }
 
+    /** A Feed The Beast modpack by its id: the newest release, its files straight from FTB's hosts (desktop ftb_install). */
+    @Throws(IOException::class)
+    suspend fun installFtbModpack(
+        id: Long,
+        target: Profile? = null,
+        onProgress: (PackProgress) -> Unit = {},
+    ): Profile {
+        if (id <= 0) throw IOException(tr("Такой сборки FTB нет"))
+        onProgress(PackProgress(tr("Читаем сборку FTB…")))
+        val plan = try {
+            val pack = MojangJson.parseToJsonElement(downloader.text(FtbPacks.packUrl(id))).jsonObject
+            val version = FtbPacks.latestRelease(pack) ?: throw IOException(tr("У сборки нет версий"))
+            val versionId = version["id"]?.jsonPrimitive?.longOrNull ?: throw IOException(tr("У сборки нет версий"))
+            val manifest = MojangJson.parseToJsonElement(downloader.text(FtbPacks.versionUrl(id, versionId))).jsonObject
+            FtbPacks.plan(id, pack, version, manifest)
+        } catch (broken: IllegalArgumentException) {
+            throw IOException(tr("FTB не ответил: {0}", broken.message.orEmpty()), broken)
+        }
+        PhoneFit.require(plan.loader.id, plan.gameVersion, plan.name)
+        return installer.install(PackContent(plan), target, onProgress)
+    }
+
+    /**
+     * The pack a hosting server's owner uploaded (desktop install_server_pack_file):
+     * a .mrpack served by our API, taken only when its sha512 and size match
+     * what the server published.
+     */
+    @Throws(IOException::class)
+    suspend fun installServerPackFile(
+        serverId: String,
+        sha512: String,
+        size: Long,
+        name: String,
+        onProgress: (PackProgress) -> Unit = {},
+    ): Profile {
+        if (!SERVER_ID.matches(serverId)) throw IOException(tr("Некорректный сервер"))
+        val digest = sha512.lowercase()
+        if (!SHA512.matches(digest)) throw IOException(tr("У сборки сервера нет контрольной суммы — ставить её нельзя"))
+        if (size <= 0 || size > MAX_SERVER_PACK_BYTES) throw IOException(tr("Размер сборки сервера не сходится"))
+        val hint = name.filterNot { it.isISOControl() }.take(48).ifBlank { tr("Сборка сервера") }
+        val work = newWorkDir("srv-$serverId-${digest.take(16)}")
+        val content = try {
+            onProgress(PackProgress(tr("Скачиваем сборку")))
+            val archive = fetchArchive("$MILLIDA_API/hosting/client/pack/$serverId/file", File(work, "pack.mrpack"), size = size, onProgress = onProgress)
+            if (archive.length() != size || Hashing.sha512(archive) != digest) {
+                archive.delete()
+                throw IOException(tr("Сборка сервера не скачалась: файл не сходится с опубликованным"))
+            }
+            val read = reader.read(PackArchive.unpack(archive, File(work, "unpacked")), hint)
+            PhoneFit.require(read.plan.loader.id, read.plan.gameVersion, read.plan.name.ifEmpty { hint })
+            read.copy(plan = read.plan.copy(name = read.plan.name.ifEmpty { hint }), workDir = work)
+        } catch (failure: Exception) {
+            abandon(work, failure)
+            throw failure
+        }
+        return installer.install(content, null, onProgress)
+    }
+
     /** A CurseForge modpack through our proxy; no file means the newest client one. */
     @Throws(IOException::class)
     suspend fun installCurseForgeModpack(
@@ -687,6 +745,12 @@ class Packs(
 
     /** The archive itself did not come down: what is already on disk is worth keeping. */
     private class FetchFailed(cause: IOException) : IOException(cause.message, cause)
+
+    private companion object {
+        val SERVER_ID = Regex("^[A-Za-z0-9._-]{1,64}$")
+        val SHA512 = Regex("^[0-9a-f]{128}$")
+        const val MAX_SERVER_PACK_BYTES = 2L * 1024 * 1024 * 1024
+    }
 
     private data class ModpackArchive(
         val id: String,

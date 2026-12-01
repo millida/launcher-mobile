@@ -31,6 +31,25 @@ object MemoryTuning {
         )
     }
 
+    // 27-30.11.2026, 3 days of Android launches, the system took the game away (process_died +
+    // low_memory) on 15.2% of starts at <3 GB, 6.5% at 4 GB, 3.8% at 6 GB, 2.4% at 8 GB. The share
+    // does not follow the mod count (3.3% vanilla, 3.8% 1-20, 3.6% 21-60, 4.2% 61+): the phone's own
+    // native memory (renderer, textures, the JVM) is what runs out. So on a weak phone the draw
+    // distance, the simulation distance and the particles are lowered, and a big pack is offered
+    // this "lite mode" before the start.
+    const val WEAK_PHONE_MB = 4608
+    const val LITE_DEFAULT_BELOW_MB = 3000
+    const val LITE_OFFER_MODS = 20
+
+    /** A weak phone with a big pack: the one-line offer before the start. */
+    fun liteOffer(device: DeviceMemory, modCount: Int): Boolean =
+        device.totalMb in 1 until WEAK_PHONE_MB && modCount >= LITE_OFFER_MODS
+
+    /** With no answer of the player's own, the lite mode is on for the phones that lost the game on 15% of starts. */
+    fun liteByDefault(totalMb: Int): Boolean = totalMb in 1 until LITE_DEFAULT_BELOW_MB
+
+    fun liteDistance(totalMb: Int): Int = if (totalMb in 1 until LITE_DEFAULT_BELOW_MB) 4 else 5
+
     private const val SYSTEM_RESERVE_MB = 900
     private const val JVM_OVERHEAD_MB = 260
     private const val FLOOR_MB = 512
@@ -51,6 +70,11 @@ object MemoryTuning {
     private const val AUTO_HEAP_MAX_MB = 2048
     private const val AUTO_HEAP_MIN_MB = 1024
 
+    // 27-30.11.2026, 2 GB phones: 33 of 57 lost games were the system's low-memory kill. A 1024 MB
+    // floor is over half of such a phone, nothing is left for the system, the driver and the JVM.
+    private const val TINY_PHONE_MB = 2560
+    private const val TINY_PHONE_HEAP_MIN_MB = 768
+
     /** What the game can count on: the free memory or the share Android frees for it, the larger. */
     fun reclaimableMb(device: DeviceMemory): Int =
         maxOf(device.availableMb, (device.totalMb.toLong() * RECLAIMABLE_PERCENT / 100).toInt())
@@ -58,7 +82,8 @@ object MemoryTuning {
     /** The most the automatic heap may take on this phone (a player's own setting ignores it). */
     fun autoHeapCapMb(totalMb: Int): Int =
         if (totalMb <= 0) AUTO_HEAP_MAX_MB
-        else (totalMb.toLong() * AUTO_HEAP_PERCENT / 100).toInt().coerceIn(AUTO_HEAP_MIN_MB, AUTO_HEAP_MAX_MB)
+        else (totalMb.toLong() * AUTO_HEAP_PERCENT / 100).toInt()
+            .coerceIn(if (totalMb < TINY_PHONE_MB) TINY_PHONE_HEAP_MIN_MB else AUTO_HEAP_MIN_MB, AUTO_HEAP_MAX_MB)
 
     /** The most heap the game could ever get on this phone, with nothing else running. */
     fun heapCeilingMb(totalMb: Int): Int = (totalMb - SYSTEM_RESERVE_MB - JVM_OVERHEAD_MB).coerceAtLeast(0)
@@ -174,6 +199,21 @@ object MemoryTuning {
     private const val SCALE_UNTIL_MB = 16384
     private const val SCALE_STEP_MB = 128
     private const val SHARE_CAP_PERCENT = 40
+
+    /**
+     * Each of these stopped the world for one to three seconds on a Redmi A3x (8x Cortex-A55,
+     * SerialGC, 512 MB): the metaspace threshold set off four full collections while a world
+     * loaded, the game's own System.gc() three more on joining and leaving one, and the code
+     * cache threshold another in play. The default thresholds are tuned for desktop cores.
+     * SweeperThreshold exists from Java 15; an older Java refuses to start on an unknown flag.
+     */
+    fun pauseFlags(javaMajor: Int): List<String> = buildList {
+        add("-XX:MetaspaceSize=192M")
+        add("-XX:+DisableExplicitGC")
+        if (javaMajor >= SWEEPER_THRESHOLD_FROM_JAVA) add("-XX:SweeperThreshold=50")
+    }
+
+    private const val SWEEPER_THRESHOLD_FROM_JAVA = 15
 
     fun gcFlags(heapMb: Int): List<String> = buildList {
         add("-XX:+UnlockExperimentalVMOptions")

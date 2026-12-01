@@ -215,4 +215,40 @@ class ContentDependenciesTest {
         val names = File(profileDir, "mods").listFiles().orEmpty().map { it.name }.filter { it.endsWith(".jar") }.sorted()
         assertEquals("на диске ровно то, что встало", listOf("fapi.jar", "lib.jar", "other.jar"), names)
     }
+
+    /** Desktop 52e0d613: a dependency that is a resource pack is installed as one; the loader is no filter for it. */
+    @Test
+    fun `зависимость-ресурспак ставится в папку ресурспаков и без фильтра загрузчика`() = runBlocking {
+        val asked = ArrayList<String>()
+        serve { path ->
+            when {
+                path == "/mr/v2/project/PACK" -> MockResponse().setBody("""{"id":"PACK","slug":"pack","title":"Pack","project_type":"resourcepack"}""")
+                path.startsWith("/mr/v2/project/PACK/version") -> {
+                    asked += path
+                    MockResponse().setBody("[" + version("pack-v") + "]")
+                }
+                path.startsWith("/files/") -> MockResponse().setBody("pack")
+                else -> null
+            }
+        }
+
+        val plan = dependencies().plan(fabric, profileDir, root(CatalogVersion.Dependency(projectId = "PACK")))
+        val node = plan.missing.single()
+        assertEquals("ресурспак ставится как ресурспак", ContentKind.RESOURCE_PACK, node.kind)
+        assertFalse("запрос версий ресурспака не просит загрузчик", asked.single().contains("loaders"))
+
+        dependencies().install(profileDir, plan.missing)
+        assertTrue("файл лёг в resourcepacks, а не в mods", File(profileDir, "resourcepacks/pack-v.jar").isFile)
+        assertFalse(File(profileDir, "mods/pack-v.jar").exists())
+    }
+
+    @Test
+    fun `тип проекта задаёт, как ставится зависимость`() {
+        val fallback = ContentKind.MOD
+        assertEquals("без типа каталога — как у сборки", ContentKind.MOD, ContentDependencies.dependencyKind(null, fallback))
+        assertEquals("", ContentKind.RESOURCE_PACK, ContentDependencies.dependencyKind("", ContentKind.RESOURCE_PACK))
+        assertEquals(ContentKind.SHADER, ContentDependencies.dependencyKind("shader", fallback))
+        assertEquals(ContentKind.DATA_PACK, ContentDependencies.dependencyKind("datapack", fallback))
+        assertEquals("сборка-модпак не становится зависимостью", null, ContentDependencies.dependencyKind("modpack", fallback))
+    }
 }

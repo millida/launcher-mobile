@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,7 +13,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.millida.launcher.core.i18n.tr
+import net.millida.launcher.core.support.BugAck
 import net.millida.launcher.core.support.BugKind
+import net.millida.launcher.core.support.BugReplies
 import net.millida.launcher.core.support.BugReport
 import net.millida.launcher.core.support.CrashFile
 import net.millida.launcher.core.support.ReportRedaction
@@ -111,6 +114,33 @@ class SupportModel(
         }
     }
 
+    /**
+     * «Fixed in version X — update» for the player's own reports, asked once per
+     * start a while after sign-in so it does not compete with the boot.
+     */
+    fun checkBugReplies() {
+        if (repliesAsked) return
+        repliesAsked = true
+        scope.launch {
+            delay(REPLIES_DELAY_MS)
+            val replies = try {
+                withContext(Dispatchers.IO) { client.bugReplies() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                return@launch
+            }
+            replies.forEachIndexed { index, reply ->
+                if (index > 0) delay(REPLY_GAP_MS)
+                notice(BugReplies.text(BugAck("fixed", null, reply.version)), false)
+            }
+            runCatching { withContext(Dispatchers.IO) { client.bugRepliesSeen(replies.map { it.id }) } }
+        }
+    }
+
+    @Volatile
+    private var repliesAsked = false
+
     fun sendBug(kind: BugKind, text: String, attachLog: Boolean, onSent: () -> Unit) {
         val body = text.trim()
         if (mutable.value.sendingBug || body.length < BugReport.TEXT_MIN) return
@@ -121,8 +151,9 @@ class SupportModel(
                     val log = if (attachLog) ReportRedaction.clean(logTail(), nickMasks()) else ""
                     BugReport.bug(kind, body, facts(), log)
                 }
-                client.bugReport(report)
-                notice(tr("Баг отправлен — спасибо, разберёмся"), false)
+                val ack = withContext(Dispatchers.IO) { client.bugReport(report) }
+                // A known problem gets its ready reply (and the admin's advice) instead of the generic thanks.
+                notice(ack?.let(BugReplies::text) ?: tr("Баг отправлен — спасибо, разберёмся"), false)
                 onSent()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -180,6 +211,8 @@ class SupportModel(
     }
 
     private companion object {
+        const val REPLIES_DELAY_MS = 20_000L
+        const val REPLY_GAP_MS = 8_000L
         const val TAG = "millida"
         const val NATIVE_LINES = 40
         const val SESSION_LINES = 120

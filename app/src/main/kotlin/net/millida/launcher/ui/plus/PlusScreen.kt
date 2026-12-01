@@ -81,6 +81,7 @@ import net.millida.launcher.ui.MPlusMark
 import net.millida.launcher.ui.MPrimaryButton
 import net.millida.launcher.ui.MScreen
 import net.millida.launcher.ui.MSecondaryButton
+import net.millida.launcher.ui.MTextButton
 import net.millida.launcher.ui.MillidaCut
 import net.millida.launcher.ui.MillidaIcon
 import net.millida.launcher.ui.MillidaPixel
@@ -97,6 +98,8 @@ import net.millida.launcher.ui.plateFrame
 import net.millida.launcher.ui.shop.ChestArt
 import net.millida.launcher.ui.shop.ItemArt
 import net.millida.launcher.ui.shop.PlusPass
+import net.millida.launcher.ui.shop.GiftFlow
+import net.millida.launcher.ui.shop.GiftWant
 import net.millida.launcher.ui.shop.RewardScene
 import net.millida.launcher.ui.shop.parseInstant
 import net.millida.launcher.ui.shop.plusPriceText
@@ -120,7 +123,13 @@ private val OTHERS = listOf("Kirill_2011", "dasha_mc", "Nagibator", "xX_Pro_Xx",
 private val PROMPTS get() = listOf(tr("Хоррор с зомби на 1.20.1"), tr("Техно и заводы"), tr("Уютная ферма с едой"), tr("Магия и данжи"))
 private val DEEP_MODES = setOf("deep", "thorough", "think", "thinking", "enhanced", "pro")
 private val NICK = Regex("^[A-Za-z0-9_]{1,16}$")
-private val UNTIL: DateTimeFormatter get() = DateTimeFormatter.ofPattern("d MMMM", I18n.javaLocale).withZone(ZoneId.of("Europe/Moscow"))
+private val UNTIL_ZONE: ZoneId = ZoneId.of("Europe/Moscow")
+private val UNTIL: DateTimeFormatter get() = DateTimeFormatter.ofPattern("d MMMM", I18n.javaLocale).withZone(UNTIL_ZONE)
+private val UNTIL_WITH_YEAR: DateTimeFormatter get() = DateTimeFormatter.ofPattern("d MMMM yyyy", I18n.javaLocale).withZone(UNTIL_ZONE)
+
+/** An end in another year carries the year, otherwise a year-long PLUS bought in December reads as long over. */
+private fun plusUntil(end: java.time.Instant): String =
+    (if (end.atZone(UNTIL_ZONE).year == java.time.Instant.now().atZone(UNTIL_ZONE).year) UNTIL else UNTIL_WITH_YEAR).format(end)
 private val REFERRAL = listOf(1 to 3, 5 to 14, 10 to 30)
 private val EXTRA_LABEL get() = mapOf(
     "shaders" to tr("Шейдеры"),
@@ -195,7 +204,7 @@ fun PlusScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
 
     val plus = shop.plus.data
     val active = plus?.active == true
-    val until = parseInstant(plus?.paidUntil)?.let { UNTIL.format(it) }.orEmpty()
+    val until = parseInstant(plus?.paidUntil)?.let(::plusUntil).orEmpty()
     val price = plusPriceText(plus, PlusTier.PLUS).ifEmpty {
         shop.rules?.packs?.plus?.priceKopecks?.takeIf { it > 0 }?.let(::rubles).orEmpty()
     }
@@ -206,6 +215,7 @@ fun PlusScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
     val loot = remember(items) { LOOT.mapNotNull { id -> items.firstOrNull { it.id == id && it.preview.isNotEmpty() } } }
     val nick = state.account?.nick?.takeIf { NICK.matches(it) }
     val buy: (PlusTier) -> Unit = { tier -> if (signedIn) model.shop.subscribePlus(tier) else model.loginMillida() }
+    var gift by remember { mutableStateOf<GiftWant?>(null) }
     val cta: @Composable () -> Unit = {
         PlusCta(
             active = active,
@@ -232,9 +242,15 @@ fun PlusScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
                 cta = cta,
                 waiting = { tier -> model.shop.paymentWaiting(tier) },
                 onBuy = buy,
+                onGift = { tier -> gift = GiftWant.Offers(kind = "PLUS", product = tier.name) },
                 onFriends = {
                     model.social.setTab(FriendsTab.INVITE)
                     model.open(Screen.FRIENDS)
+                },
+                onStripe = if (signedIn && plus?.stripeOffered == true) {
+                    { tier -> model.shop.subscribePlus(tier, stripe = true) }
+                } else {
+                    null
                 },
             )
         }
@@ -249,6 +265,7 @@ fun PlusScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = Mo
             onOpenChests = { model.shop.dismissReveal(reveal.serial) },
         )
     }
+    gift?.let { want -> GiftFlow(want, state, model, onDone = { gift = null }) }
 }
 
 private class HeroChip(val art: @Composable () -> Unit, val title: String, val sub: String)
@@ -851,6 +868,8 @@ private fun BuyBlock(
     waiting: (PlusTier) -> Boolean,
     onBuy: (PlusTier) -> Unit,
     onFriends: () -> Unit,
+    onGift: (PlusTier) -> Unit,
+    onStripe: ((PlusTier) -> Unit)? = null,
 ) {
     val colors = millida
     val wide = LocalWideLayout.current
@@ -867,7 +886,7 @@ private fun BuyBlock(
             ) {
                 Text(if (diamond) "PLUS Diamond" else "PLUS", style = MillidaType.rowTitle.copy(fontWeight = FontWeight.Black), color = colors.fg)
                 if (price.isNotEmpty()) Text(tr("{price} / 28 дней", price), style = MillidaType.pixel, color = tone)
-                Text(if (diamond) tr("Все награды пропуска сразу") else tr("Награды каждый день"), style = MillidaType.small, color = colors.fgSubtle)
+                Text(if (diamond) tr("Награды за все оплаченные дни — сразу") else tr("Награды каждый день"), style = MillidaType.small, color = colors.fgSubtle)
                 Spacer(Modifier.height(4.dp))
                 if (active) {
                     cta()
@@ -878,6 +897,11 @@ private fun BuyBlock(
                     } else {
                         MPrimaryButton(label, onClick = { onBuy(tier) }, modifier = Modifier.fillMaxWidth(), icon = MIcons.crown, loading = shop.isBusy("plus"))
                     }
+                    if (onStripe != null) {
+                        MTextButton(tr("Зарубежной картой"), onClick = { onStripe(tier) }, enabled = !shop.isBusy("plus"))
+                    }
+                    // Desktop PLUS «Подарить»: the friend is picked first, then the tier is preselected.
+                    MTextButton(tr("Подарить"), onClick = { onGift(tier) }, modifier = Modifier.fillMaxWidth(), icon = MIcons.gift)
                 }
             }
         }

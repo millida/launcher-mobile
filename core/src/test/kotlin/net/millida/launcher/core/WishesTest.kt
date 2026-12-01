@@ -73,4 +73,17 @@ class WishesTest {
         assertTrue("новый рынок начинается рубашкой вверх", NightFlips.decode(stored, "2026-10-10T00:00:00Z").isEmpty())
         assertTrue("пустое хранилище — ничего не открыто", NightFlips.decode(null, "2026-10-03T00:00:00Z").isEmpty())
     }
+
+    @Test
+    fun `вещь из «Хочу» на витрине объявляется один раз за день магазина`() {
+        val day = ShopDay(
+            day = ShopDayPlan(items = listOf(card("a", 100), card("b", 100, owned = true), card("c", 100)), refreshAt = "2026-12-02T00:00:00Z"),
+            wishlist = listOf("a", "b"),
+        )
+        assertEquals("купленная и не желанная не объявляются", listOf("a"), Wishes.fresh(day, null).map { it.code })
+        val record = Wishes.seenRecord(day, null, listOf("a"))
+        assertTrue("в тот же день повтора нет", Wishes.fresh(day, record).isEmpty())
+        val tomorrow = day.copy(day = day.day.copy(refreshAt = "2026-12-03T00:00:00Z"))
+        assertEquals("на новый день — снова", listOf("a"), Wishes.fresh(tomorrow, record).map { it.code })
+    }
 }

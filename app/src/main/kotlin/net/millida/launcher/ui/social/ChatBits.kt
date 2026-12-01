@@ -61,6 +61,7 @@ import net.millida.launcher.core.call.CallLogs
 import net.millida.launcher.core.friends.ChatAttachment
 import net.millida.launcher.core.friends.ChatMessage
 import net.millida.launcher.core.friends.ChatReplyPreview
+import net.millida.launcher.core.friends.ChatSafety
 import net.millida.launcher.core.friends.Eltaller
 import net.millida.launcher.core.friends.VoiceNotes
 import net.millida.launcher.core.media.UiSoundEvent
@@ -145,6 +146,7 @@ internal fun MessageBubble(
     onQuote: ((String) -> Unit)? = null,
     onJoinServer: ((ServerInvite) -> Unit)? = null,
     onReact: ((String) -> Unit)? = null,
+    maskSwears: Boolean = false,
     room: Boolean = false,
     onCopyText: ((String) -> Unit)? = null,
 ) {
@@ -230,7 +232,7 @@ internal fun MessageBubble(
                 } else if (callLog != null) {
                     CallLogCard(callLog, mine, onCallBack)
                 } else if (message.text.isNotEmpty()) {
-                    EltText(message.text, style = MillidaType.body.copy(fontWeight = FontWeight.Normal), color = colors.fg)
+                    EltText(if (maskSwears && !mine) ChatSafety.mask(message.text) else message.text, style = MillidaType.body.copy(fontWeight = FontWeight.Normal), color = colors.fg)
                 }
                 Spacer(Modifier.height(3.dp))
                 Row(

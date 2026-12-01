@@ -418,7 +418,8 @@ class AppTelemetry(
         return TelemetryDevice(
             installId = store.installId(),
             sessionId = sessionId,
-            appVersion = BuildConfig.VERSION_NAME,
+            // A player in the testing channel is told apart by the suffix, with no server change.
+            appVersion = BuildConfig.VERSION_NAME + if (Prefs(context).testing) "-beta" else "",
             osVersion = DeviceFacts.osVersion(Build.VERSION.RELEASE, Build.VERSION.SDK_INT),
             arch = DeviceFacts.arch(Build.SUPPORTED_ABIS.toList()),
             locale = DeviceFacts.locale(Locale.getDefault().toLanguageTag()),

@@ -89,6 +89,7 @@ internal fun BuildHero(
     lobby: LobbyState,
     onPlay: () -> Unit,
     onCancel: () -> Unit,
+    onControls: (() -> Unit)? = null,
 ) {
     val colors = millida
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -119,6 +120,7 @@ internal fun BuildHero(
             onPlay = onPlay,
             modifier = Modifier.width(HERO_ACTIONS_WIDTH),
             onCancel = onCancel,
+            onControls = onControls,
         )
     }
 }

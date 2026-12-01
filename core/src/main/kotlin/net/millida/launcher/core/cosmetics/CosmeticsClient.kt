@@ -31,6 +31,10 @@ class CosmeticsClient(private val auth: MillidaAuth) {
     suspend fun catalog(): CosmeticCatalog =
         CosmeticCatalog.of(CosmeticCatalog.parseItems(auth.publicCall("/cosmetics/catalog", "GET", null)))
 
+    /** The shop's collections as on the site; open to guests. */
+    suspend fun collections(): List<net.millida.launcher.core.rubies.ShopCollection> =
+        net.millida.launcher.core.rubies.ShopCollections.parse(auth.publicCall("/cosmetics/collections", "GET", null))
+
     /** Rights only; free items are everybody's and never listed. */
     suspend fun owned(): OwnedCosmetics {
         val answer = auth.authorized("/cosmetics/owned", "GET", null)

@@ -18,6 +18,9 @@ import java.io.IOException
 
 const val UPDATE_MANIFEST_URL = "https://launcher-storage.millida.net/mobile/latest.json"
 
+/** Builds for players who switched on «Тестирование»; absent until the first beta is out. */
+const val BETA_MANIFEST_URL = "https://launcher-storage.millida.net/mobile/beta.json"
+
 const val ANDROID_PLATFORM = "android"
 
 val UPDATE_HOSTS: Set<String> = setOf("launcher-storage.millida.net")
@@ -57,6 +60,13 @@ sealed interface UpdateVerdict {
 
     data object UpToDate : UpdateVerdict
 
+    /**
+     * The channel did not answer and the copy saved last time shows nothing
+     * newer. That copy may be weeks old, so it proves nothing about the
+     * installed version being the latest one.
+     */
+    data object Unconfirmed : UpdateVerdict
+
     data class Rejected(val reason: String) : UpdateVerdict
 }
 
@@ -86,6 +96,7 @@ object UpdateCheck {
         currentVersionCode: Long,
         deviceSdk: Int = 0,
         platform: String = ANDROID_PLATFORM,
+        fromCache: Boolean = false,
     ): UpdateVerdict {
         val version = manifest.version.trim().removePrefix("v")
         if (version.isEmpty()) return UpdateVerdict.Rejected(tr("в манифесте обновления нет версии"))
@@ -95,7 +106,9 @@ object UpdateCheck {
         if (build.versionCode <= 0) {
             return UpdateVerdict.Rejected(tr("в манифесте нет номера сборки — обновляться не по чему"))
         }
-        if (!isNewer(build.versionCode, currentVersionCode)) return UpdateVerdict.UpToDate
+        if (!isNewer(build.versionCode, currentVersionCode)) {
+            return if (fromCache) UpdateVerdict.Unconfirmed else UpdateVerdict.UpToDate
+        }
 
         val url = build.url.trim()
         if (!url.startsWith("https://")) {
@@ -263,33 +276,59 @@ object WhatsNewGate {
     }
 }
 
+/** Which of the two channel manifests a phone follows: the one with the higher build. */
+fun pickChannel(stable: UpdateManifest, beta: UpdateManifest?): UpdateManifest {
+    val betaCode = beta?.platforms?.get(ANDROID_PLATFORM)?.versionCode ?: return stable
+    val stableCode = stable.platforms[ANDROID_PLATFORM]?.versionCode ?: 0L
+    return if (betaCode > stableCode) beta else stable
+}
+
+/** A channel manifest together with where it came from: the network now, or the copy saved last time. */
+data class ChannelManifest(val manifest: UpdateManifest, val fromCache: Boolean)
+
 class UpdateClient(
     private val layout: GameLayout,
     private val downloader: Downloader,
     private val manifestUrl: String = UPDATE_MANIFEST_URL,
+    private val betaManifestUrl: String = BETA_MANIFEST_URL,
+    /** «Тестирование» is on: the beta channel is read next to the stable one. */
+    private val testing: () -> Boolean = { false },
 ) {
 
-    suspend fun manifest(): UpdateManifest {
+    suspend fun manifest(): UpdateManifest = read().manifest
+
+    suspend fun read(): ChannelManifest {
+        val stable = load(manifestUrl, CACHED_MANIFEST)
+        if (!testing()) return stable
+        // A missing or broken beta channel must never hide the stable one.
+        val beta = runCatching { load(betaManifestUrl, CACHED_BETA_MANIFEST) }.getOrNull()
+        val picked = pickChannel(stable.manifest, beta?.manifest)
+        return ChannelManifest(picked, stable.fromCache || beta?.fromCache == true)
+    }
+
+    private suspend fun load(manifestUrl: String, cacheName: String): ChannelManifest {
         if (!manifestUrl.startsWith("http://") && !manifestUrl.startsWith("https://")) {
             val local = File(manifestUrl.removePrefix("file://"))
             if (!local.isFile) throw IOException(tr("файл манифеста не найден: {absolutePath}", local.absolutePath))
-            return decode(local.readText())
+            return ChannelManifest(decode(local.readText()), fromCache = false)
         }
-        val cached = File(layout.caches, CACHED_MANIFEST)
-        val body = try {
+        val cached = File(layout.caches, cacheName)
+        val fresh = try {
             downloader.text(manifestUrl).also {
                 cached.parentFile?.mkdirs()
                 cached.writeText(it)
             }
         } catch (error: IOException) {
             if (!cached.isFile) throw error
-            cached.readText()
+            null
         }
-        return decode(body)
+        return ChannelManifest(decode(fresh ?: cached.readText()), fromCache = fresh == null)
     }
 
-    suspend fun check(currentVersionCode: Long, deviceSdk: Int = 0): UpdateVerdict =
-        UpdateCheck.decide(manifest(), currentVersionCode, deviceSdk)
+    suspend fun check(currentVersionCode: Long, deviceSdk: Int = 0): UpdateVerdict {
+        val channel = read()
+        return UpdateCheck.decide(channel.manifest, currentVersionCode, deviceSdk, fromCache = channel.fromCache)
+    }
 
     fun apkFile(release: UpdateRelease): File =
         File(File(layout.caches, UPDATES_DIR), "millida-${release.versionCode}.apk")
@@ -370,6 +409,7 @@ class UpdateClient(
 
     companion object {
         private const val CACHED_MANIFEST = "update-manifest.json"
+        private const val CACHED_BETA_MANIFEST = "update-manifest-beta.json"
         private const val UPDATES_DIR = "updates"
     }
 }

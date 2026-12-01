@@ -53,4 +53,29 @@ class VideoSettingsTest {
         assertEquals("ru_ru", VideoSettings.gameLang("ru"))
         assertEquals("en_us", VideoSettings.gameLang("en"))
     }
+
+    private fun lite(text: String, distance: Int): Map<String, String> {
+        val dir = folder.newFolder()
+        java.io.File(dir, "options.txt").writeText(text)
+        VideoSettings.applyLite(dir, distance)
+        return java.io.File(dir, "options.txt").readLines().associate { it.substringBefore(':') to it.substringAfter(':') }
+    }
+
+    @Test
+    fun `лёгкий режим только снижает`() {
+        val big = lite("renderDistance:16\nsimulationDistance:12\nparticles:0\nentityDistanceScaling:1.0", 5)
+        assertEquals("дальность режется до потолка", "5", big["renderDistance"])
+        assertEquals("дальность симуляции тоже", "5", big["simulationDistance"])
+        assertEquals("частицы на минимум", "2", big["particles"])
+        assertEquals("дальние существа вполовину", "0.5", big["entityDistanceScaling"])
+
+        val small = lite("renderDistance:3\nsimulationDistance:4\nparticles:2\nentityDistanceScaling:0.25", 5)
+        assertEquals("меньшее значение игрока остаётся", "3", small["renderDistance"])
+        assertEquals("и симуляции", "4", small["simulationDistance"])
+        assertEquals("0.25", small["entityDistanceScaling"])
+
+        val empty = lite("lang:ru_ru", 4)
+        assertEquals("без записей ставится потолок", "4", empty["renderDistance"])
+        assertEquals("ru_ru", empty["lang"])
+    }
 }

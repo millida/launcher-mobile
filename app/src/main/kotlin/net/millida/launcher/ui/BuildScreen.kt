@@ -149,6 +149,24 @@ fun BuildScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = M
             lobby = lobby,
             onPlay = { model.packUpdates.playWithUpdate(profile) { built -> model.play(built) } },
             onCancel = model::cancelPlay,
+            onControls = {
+                ControlsEntry.request()
+                model.packUpdates.playWithUpdate(profile) { built -> model.play(built) }
+            },
+        )
+    }
+    state.contentNeeded?.let { needed ->
+        val shown = needed.by.take(3).joinToString(", ")
+        val list = if (needed.by.size > 3) tr("{list} и ещё {n}", shown, needed.by.size - 3) else shown
+        MConfirmDialog(
+            title = tr("Этот мод нужен другим"),
+            text = tr("От «{mod}» зависят: {list}. Без него они не запустятся.", needed.file.title.ifBlank { needed.file.name }, list),
+            confirm = tr("Выключить"),
+            onConfirm = {
+                model.dismissContentNeeded()
+                model.toggleContent(needed.file, force = true)
+            },
+            onDismiss = model::dismissContentNeeded,
         )
     }
     val updateOffer: LazyListScope.() -> Unit = {

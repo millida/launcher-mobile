@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.millida.launcher.core.account.Unauthorized
 import net.millida.launcher.core.cabinet.SignInRequired
+import net.millida.launcher.core.cosmetics.CosmeticsClient
 import net.millida.launcher.core.friends.FriendsErrors
 import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.rubies.ChestDrop
@@ -25,12 +27,18 @@ import net.millida.launcher.core.rubies.CreatorClient
 import net.millida.launcher.core.rubies.CreatorError
 import net.millida.launcher.core.rubies.CreatorStatus
 import net.millida.launcher.core.rubies.DailyStatus
+import net.millida.launcher.core.rubies.FriendGiftOffer
+import net.millida.launcher.core.rubies.GiftHistory
+import net.millida.launcher.core.rubies.GiftQuote
+import net.millida.launcher.core.rubies.ReceivedGift
+import net.millida.launcher.core.rubies.giftKindOf
 import net.millida.launcher.core.rubies.EconomyProgress
 import net.millida.launcher.core.rubies.PackQuest
 import net.millida.launcher.core.rubies.PendingChest
 import net.millida.launcher.core.rubies.PlaytimeReward
 import net.millida.launcher.core.rubies.PlusStatus
 import net.millida.launcher.core.rubies.PurchaseResult
+import net.millida.launcher.core.rubies.RewardOwnership
 import net.millida.launcher.core.rubies.RubiesClient
 import net.millida.launcher.core.rubies.RubiesError
 import net.millida.launcher.core.rubies.RubyItem
@@ -53,15 +61,31 @@ import net.millida.launcher.core.rubies.CaseOpened
 import net.millida.launcher.core.rubies.CaseReward
 import net.millida.launcher.core.rubies.CasesDay
 import net.millida.launcher.core.rubies.DiscordReward
+import net.millida.launcher.core.rubies.Festive
 import net.millida.launcher.core.rubies.LauncherStats
 import net.millida.launcher.core.rubies.MilliLimits
+import net.millida.launcher.core.rubies.PackPromo
 import net.millida.launcher.core.rubies.PlayChests
 import net.millida.launcher.core.rubies.SetColorway
 import net.millida.launcher.core.rubies.SetsDay
 import net.millida.launcher.core.rubies.ShopCase
 import net.millida.launcher.core.rubies.ShopSet
+import net.millida.launcher.core.rubies.SocialTasks
+import net.millida.launcher.core.rubies.Streak
+import net.millida.launcher.core.rubies.TaskFailure
+import net.millida.launcher.core.rubies.TaskKind
+import net.millida.launcher.core.rubies.TaskOpened
+import net.millida.launcher.core.rubies.TaskStep
 import net.millida.launcher.core.rubies.TelegramReward
+import net.millida.launcher.core.rubies.UnseenChests
+import net.millida.launcher.core.rubies.WardrobeQuote
+import net.millida.launcher.core.rubies.Wishes
+import net.millida.launcher.core.rubies.chestItemCode
+import net.millida.launcher.core.rubies.discordInvite
 import net.millida.launcher.core.rubies.freshRequestId
+import net.millida.launcher.core.rubies.normalizePromo
+import net.millida.launcher.core.rubies.payablePrice
+import net.millida.launcher.core.rubies.telegramLink
 import net.millida.launcher.ui.PlusTier
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -143,6 +167,8 @@ const val WARDROBE_PURCHASE = "wardrobe-purchase"
 
 data class ShopState(
     val signedIn: Boolean = false,
+    /** Bumped to bring the season pass into view (the lobby opens the New Year calendar once a day). */
+    val passFocus: Int = 0,
     val loadedAt: Long = 0,
     val balance: Long? = null,
     val shards: Long? = null,
@@ -159,6 +185,8 @@ data class ShopState(
     val creator: ShopLoad<CreatorStatus> = ShopLoad(),
     val sets: ShopLoad<SetsDay> = ShopLoad(),
     val cases: ShopLoad<CasesDay> = ShopLoad(),
+    /** Gifts sent and received; the unopened ones add to the badge. */
+    val gifts: ShopLoad<GiftHistory> = ShopLoad(),
     val play: ShopLoad<PlayChests> = ShopLoad(),
     val playAt: Long = 0,
     val telegram: TelegramReward? = null,
@@ -174,7 +202,31 @@ data class ShopState(
     val rulesFailed: Boolean = false,
     val completedFragments: Set<String> = emptySet(),
     val welcome: RewardReveal? = null,
+    /** The pack price with the player's promo code, as the service counted it. */
+    val packPromo: PackPromo? = null,
+    val promoError: String? = null,
+    /** The social tasks: what the player opened, how a check ended, and a paid tile folding away. */
+    val taskOpened: Map<TaskKind, TaskOpened> = emptyMap(),
+    val taskFail: Map<TaskKind, TaskFail> = emptyMap(),
+    val taskDone: Map<TaskKind, TaskDone> = emptyMap(),
+    /** The service's wardrobe prices for the «В тренде» rail; null until asked. */
+    val trendQuotes: Map<String, Long?>? = null,
+    /** The shop's collections as on the site («Флорида»); their pieces are priced with the trend rail. */
+    val collections: List<net.millida.launcher.core.rubies.ShopCollection> = emptyList(),
+    /** The PLUS term picked in the plan cards: 1, 3 or 12 months. */
+    val plusMonths: Int = 1,
 ) {
+    fun taskStep(kind: TaskKind): TaskStep {
+        val opened = taskOpened[kind] ?: TaskOpened()
+        return when (kind) {
+            TaskKind.TELEGRAM -> SocialTasks.step(telegram, opened)
+            TaskKind.DISCORD -> SocialTasks.step(discord, opened)
+        }
+    }
+
+    /** A failure is shown only on the step it happened on: a new step makes it stale. */
+    fun taskFailure(kind: TaskKind): TaskFailure? = taskFail[kind]?.takeIf { it.at == taskStep(kind) }?.why
+
     /** The bonus answer and the chest list both carry unopened chests: one list, oldest first. */
     val pendingChests: List<PendingChest>
         get() {
@@ -187,10 +239,14 @@ data class ShopState(
     val dailyReady: Int
         get() {
             val status = daily.data ?: return 0
+            // The New Year calendar v3 keeps its rewards on the fire's milestones, not on the cells.
+            status.ladder?.let { return Streak.ready(it).size }
             return status.track.count { it.freeState == "ready" } + status.track.count { it.plusState == "ready" }
         }
 
-    val badge: Int get() = dailyReady + pendingChests.size
+    val badge: Int get() = dailyReady + pendingChests.size + (gifts.data?.unopened ?: 0)
+
+    val promoChecking: Boolean get() = PROMO_BUSY in busy
 
     /** The subscription level the whole app shows: the shop's own word first, then the PLUS status, then the old flag. */
     val tier: PlusTier?
@@ -209,6 +265,11 @@ class ShopModel(
     private val onInventoryChanged: () -> Unit,
 ) {
     private val client = RubiesClient(container.millidaAuth)
+    private val cosmetics = CosmeticsClient(container.millidaAuth)
+    private val unseen = UnseenChests(container.vault) { container.millidaAuth.userId() }
+
+    /** Chests replayed in this run: a replay that fails again waits for the next start, not for the next list. */
+    private val offered = ConcurrentHashMap.newKeySet<String>()
     private val creators = CreatorClient(container.millidaAuth)
     private val mutable = MutableStateFlow(ShopState())
     val state: StateFlow<ShopState> = mutable.asStateFlow()
@@ -226,6 +287,14 @@ class ShopModel(
 
     @Volatile
     private var payTier: PlusTier = PlusTier.PLUS
+
+    /** Which way the cached payment link pays: gateway or stripe, and the months. */
+    @Volatile
+    private var payWay: String = ""
+
+    /** The promo code the player applied this session; see [applyPackPromo]. */
+    @Volatile
+    private var promoCode: String? = null
 
     @Volatile
     private var awaitingPayment = false
@@ -251,6 +320,7 @@ class ShopModel(
         loadDaily()
         loadChests()
         loadPlus()
+        loadGifts()
         claimWelcomeOnce()
     }
 
@@ -261,6 +331,7 @@ class ShopModel(
             return
         }
         val current = mutable.value
+        if (current.taskOpened.isEmpty()) restoreOpened()
         val stale = SystemClock.elapsedRealtime() - current.loadedAt > STALE_MS
         if (!current.signedIn || current.loadedAt == 0L || stale) refresh()
     }
@@ -295,8 +366,12 @@ class ShopModel(
         loadCreator()
         loadSets()
         loadCases()
+        loadGifts()
         loadPlay()
         loadSocial()
+        quiet("collections", { cosmetics.collections() }) { s, v -> s.copy(collections = v) }
+        // The New Year achievements come with the economy progress.
+        loadProgress()
         if (mutable.value.rules == null) loadRules()
     }
 
@@ -314,6 +389,16 @@ class ShopModel(
             return
         }
         if (SystemClock.elapsedRealtime() - current.loadedAt > STALE_MS) refresh() else loadSocial()
+    }
+
+    /**
+     * The play-chest timer while the shop is on screen: a quiet re-read every
+     * minute, so the countdown follows the service and not just the local clock
+     * (desktop 4f1dd1c8). A failure keeps what is shown.
+     */
+    fun pollPlay() {
+        if (!mutable.value.signedIn || mutable.value.play.data == null) return
+        quiet("play", { client.playChests() }) { s, v -> s.copy(play = ShopLoad(data = v), playAt = SystemClock.elapsedRealtime()) }
     }
 
     fun retry(section: ShopSection) {
@@ -338,6 +423,40 @@ class ShopModel(
             ShopSection.CASES -> loadCases()
             ShopSection.PLAY -> loadPlay()
         }
+    }
+
+    /** «Восстановить»: the burned-out fire comes back, once a season, for rubies or free with PLUS. */
+    fun restoreFire() {
+        perform("daily", tr("Не удалось вернуть огонёк")) {
+            val claim = io { client.restoreFire() }
+            retire("daily")
+            mutable.update { s -> s.copy(daily = ShopLoad(claim.status), balance = claim.balance.takeIf { it > 0 } ?: s.balance) }
+            loadBalance()
+            notice(tr("Огонёк снова горит"), false)
+        }
+    }
+
+    /**
+     * The New Year calendar opens by itself once a day while it holds a reward
+     * (desktop calendarAuto): true means "open it now"; the day is remembered.
+     */
+    suspend fun calendarDue(): Boolean {
+        val state = mutable.value
+        if (!state.signedIn || state.daily.data?.newYear != true || state.dailyReady == 0) return false
+        val today = Festive.mskDay(System.currentTimeMillis()).toString()
+        val seen = io { runCatching { container.vault.read(KEY_CALENDAR_AUTO) }.getOrNull() }
+        if (seen == today) return false
+        io { runCatching { container.vault.write(KEY_CALENDAR_AUTO, today) } }
+        return true
+    }
+
+    fun focusPass() = mutable.update { it.copy(passFocus = it.passFocus + 1) }
+
+    /** «Огонёк погас» is shown once per burn; the burn's start is remembered for the account. */
+    fun fireOutSeen(from: String): Boolean = from.isNotEmpty() && runCatching { container.vault.read(KEY_FIRE_OUT) }.getOrNull() == from
+
+    fun markFireOutSeen(from: String) {
+        scope.launch { io { runCatching { container.vault.write(KEY_FIRE_OUT, from) } } }
     }
 
     fun claimDaily(target: DailyTarget) {
@@ -409,7 +528,11 @@ class ShopModel(
         val chest = opening.chest
         scope.launch {
             try {
+                // Marked before the request: an answer lost on the way still leaves a trace to replay.
+                io { unseen.mark(chest) }
                 val result = io { client.openChest(chest.id) }
+                io { unseen.forget(chest.id) }
+                verifyGrants(chest.id, result.drops)
                 val fresh = result.drops.any { isFresh(it) }
                 var detached = false
                 mutable.update { s ->
@@ -433,6 +556,7 @@ class ShopModel(
                 Log.w(TAG, "сундук ${chest.id} не открылся: ${error.message}")
                 val lost = error.isSessionLost()
                 if (lost) onSessionLost()
+                if (error is ChestGone) io { unseen.forget(chest.id) }
                 val text = textOf(error, tr("Сундук не открылся — попробуй ещё раз"))
                 var detached = false
                 mutable.update { s ->
@@ -473,6 +597,47 @@ class ShopModel(
         if (fresh) onInventoryChanged()
     }
 
+    /**
+     * The ownership read may lag the committed chest for a moment: three looks
+     * 0/1/2 s apart, then the player is told what to quote to support. A failed
+     * read says nothing about the grant and stays silent.
+     */
+    private fun verifyGrants(chestId: String, drops: List<ChestDrop>) {
+        if (RewardOwnership.grantedCodes(drops).isEmpty()) return
+        scope.launch {
+            for (retry in 0 until GRANT_CHECKS) {
+                if (retry > 0) delay(GRANT_STEP_MS * retry)
+                val owned = try {
+                    io { cosmetics.owned() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    return@launch
+                }
+                val missing = RewardOwnership.missing(drops, owned.codes)
+                if (missing.isEmpty()) return@launch
+                if (retry == GRANT_CHECKS - 1) {
+                    Log.w(TAG, "сундук $chestId: вещи нет в гардеробе: $missing")
+                    notice(tr("Вещь пока не появилась в гардеробе. Напиши в поддержку: сундук {id}, вещь {code}", chestId, missing.joinToString(", ")), true)
+                }
+            }
+        }
+    }
+
+    /**
+     * A chest opened while its answer was lost, which the service no longer
+     * lists: opening it again shows the rewards it already stored.
+     */
+    private fun replayUnseen(pending: List<PendingChest>) {
+        if (mutable.value.opening != null || !mutable.value.signedIn) return
+        scope.launch {
+            val due = io { UnseenChests.toReplay(unseen.read(), pending, offered) }
+            if (due.isEmpty()) return@launch
+            offered.addAll(due.map { it.id })
+            openChests(due)
+        }
+    }
+
     fun nextChest() {
         val current = mutable.value.opening ?: return
         if (current.waiting) return
@@ -510,8 +675,13 @@ class ShopModel(
 
     fun buy(card: ShopCard, source: ShopSource) {
         val code = card.item.code
+        if (!payablePrice(card.price)) {
+            notice(tr("Цена этой вещи ещё не пришла — обновляю магазин"), true)
+            loadStore()
+            return
+        }
         perform("buy:$code", tr("Покупка не прошла — повтори")) {
-            val result = purchase(code, source)
+            val result = purchase(code, source, card.price)
             val granted = result.granted.ifEmpty { listOf(card.item) }
             mutable.update { s -> s.copy(reveal = reveal(KICKER_BOUGHT, granted.map { itemCard(it) })) }
             loadStore()
@@ -525,14 +695,14 @@ class ShopModel(
      * one transaction, so a refused piece must not undo the ones already paid
      * for. [onBought] gets the codes the service confirmed, and only those.
      */
-    fun buyFromWardrobe(items: List<RubyItem>, onBought: (List<String>) -> Unit) {
+    fun buyFromWardrobe(items: List<RubyItem>, prices: Map<String, Long>, onBought: (List<String>) -> Unit) {
         if (items.isEmpty()) return
         perform(WARDROBE_PURCHASE, tr("Покупка не прошла — повтори")) {
             val bought = ArrayList<String>()
             val refused = ArrayList<String>()
             for (item in items) {
                 try {
-                    purchase(item.code, ShopSource.WARDROBE)
+                    purchase(item.code, ShopSource.WARDROBE, prices[item.code])
                     bought.add(item.code)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -555,15 +725,148 @@ class ShopModel(
         }
     }
 
+    /**
+     * The service's wardrobe prices (`shop/quote`): the number it will accept as
+     * `expect`. Null when the quote did not come; the caller does not sell then.
+     */
+    suspend fun quoteWardrobe(codes: List<String>): Map<String, Long?>? = quoteWardrobeWhy(codes)?.prices
+
+    /** [quoteWardrobe] with the service's reasons for what is not sold. */
+    suspend fun quoteWardrobeWhy(codes: List<String>): WardrobeQuote? {
+        if (codes.isEmpty()) return WardrobeQuote(emptyMap())
+        return try {
+            io { client.quoteWardrobeWhy(codes) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            Log.w(TAG, "гардероб: цена не пришла: ${error.message}")
+            if (error.isSessionLost()) onSessionLost()
+            null
+        }
+    }
+
+    /** Prices the trending rail: only quoted items are sold, at the number the purchase will send. */
+    fun quoteTrend(codes: List<String>) {
+        if (!mutable.value.signedIn || codes.isEmpty()) return
+        quiet("trend", { client.quoteWardrobe(codes) }) { s, v -> s.copy(trendQuotes = v) }
+    }
+
     /** Reads the balance alone, for a screen that shows a price outside the shop. */
     fun refreshBalance() {
         loadBalance()
     }
 
-    private suspend fun purchase(code: String, source: ShopSource): PurchaseResult {
-        val result = io { client.buy(code, source) }
+    private suspend fun purchase(code: String, source: ShopSource, expect: Long?): PurchaseResult {
+        val result = io { client.buy(code, source, expect) }
         mutable.update { s -> s.copy(balance = result.balance, store = s.store.copy(data = s.store.data?.markOwned(code))) }
         return result
+    }
+
+    fun loadGifts() = load("gifts", { client.giftHistory() }, { it.gifts }, { s, v -> s.copy(gifts = v) })
+
+    /**
+     * Opening a received gift: the list shows it opened, the badge drops it, and the
+     * reveal shows what it was. The rubies or PLUS it brought are read back from the wallet.
+     */
+    fun openGift(gift: ReceivedGift) {
+        val id = gift.id
+        perform("gift-open:$id", tr("Подарок не открылся — попробуй ещё раз")) {
+            val opened = io { client.openGift(id) }
+            val kind = giftKindOf(opened.kind)
+            val cards = when (kind) {
+                "RUBIES" -> listOf(RevealCard(RewardKind.RUBIES, amount = opened.rubies))
+                "PLUS" -> listOf(RevealCard(RewardKind.PLUS, tier = opened.tier.orEmpty(), plus = true))
+                else -> listOfNotNull(opened.item?.let(::itemCard))
+            }
+            val from = (opened.from ?: gift.from)?.nickname?.takeIf { it.isNotBlank() } ?: tr("Друг")
+            mutable.update { s ->
+                val history = s.gifts.data?.let { old ->
+                    old.copy(
+                        received = old.received.map { if (it.id == id) opened else it },
+                        unopened = (old.unopened - 1).coerceAtLeast(0),
+                    )
+                }
+                s.copy(gifts = s.gifts.copy(data = history ?: s.gifts.data), reveal = reveal(tr("Подарок от {nick}", from), cards))
+            }
+            when (kind) {
+                "RUBIES" -> loadBalance()
+                "PLUS" -> loadPlus()
+                else -> onInventoryChanged()
+            }
+        }
+    }
+
+    /** The price of a shop item as a gift, or null when the service did not answer. */
+    suspend fun giftQuote(code: String): GiftQuote? = soft("цена подарка") { client.giftQuote(code) }
+
+    /** The PLUS and rubies a friend can get, or null when the list did not come. */
+    suspend fun giftOffers(): List<FriendGiftOffer>? = soft("подарки друзьям") { client.giftOffers() }
+
+    /**
+     * One request id per gift (what, to whom, the note) until the service confirms it:
+     * an answer lost on the way and the sheet opened again resend the same gift, not a second one.
+     */
+    private val giftKeys = ConcurrentHashMap<String, String>()
+
+    private fun giftKey(what: String, friendId: String, message: String?): Pair<String, String> {
+        val key = what + "\u0000" + friendId + "\u0000" + message.orEmpty()
+        return key to giftKeys.getOrPut(key) { freshRequestId() }
+    }
+
+    /** A shop item to a friend at the price the service quoted; [expect] is that price, as the player saw it. */
+    fun giftItem(card: ShopCard, source: ShopSource, friendId: String, friendNick: String, message: String?, expect: Long?) {
+        val (key, requestId) = giftKey("item:" + card.item.code, friendId, message)
+        perform("gift:${card.item.code}:$friendId", tr("Не удалось подарить. Попробуй ещё раз")) {
+            val sent = io { client.giftItem(card.item.code, friendId, source, requestId, message, expect) }
+            giftKeys.remove(key)
+            mutable.update { s -> s.copy(balance = sent.balance) }
+            notice(tr("Подарок отправлен {name}", sent.to?.nickname?.takeIf { it.isNotBlank() } ?: friendNick), false)
+            loadGifts()
+        }
+    }
+
+    /**
+     * PLUS or rubies to a friend, paid from the Millida wallet. The sheet that asked stays open until the service
+     * answers: [onSent] when the gift is confirmed, [onRefused] with the reason it came back with, so the sheet can
+     * say what is missing and offer the top-up right there.
+     */
+    fun giftOffer(
+        offer: FriendGiftOffer,
+        friendId: String,
+        friendNick: String,
+        message: String?,
+        onSent: () -> Unit = {},
+        onRefused: (GiftRefusal) -> Unit = {},
+    ) {
+        val (key, requestId) = giftKey("offer:" + offer.kind + ":" + offer.product, friendId, message)
+        val fallback = tr("Не удалось подарить. Попробуй ещё раз")
+        perform(
+            "gift:${offer.kind}:${offer.product}:$friendId",
+            fallback,
+            refused = { error ->
+                if (error.isSessionLost()) onSessionLost()
+                loadWallet()
+                onRefused(GiftRefusal(textOf(error, fallback), wallet = error is WalletShort))
+                true
+            },
+        ) {
+            val sent = io { client.giftOffer(offer, friendId, requestId, message) }
+            giftKeys.remove(key)
+            loadWallet()
+            notice(tr("Подарок отправлен {name}", sent.to?.nickname?.takeIf { it.isNotBlank() } ?: friendNick), false)
+            loadGifts()
+            onSent()
+        }
+    }
+
+    private suspend fun <T> soft(what: String, block: suspend () -> T): T? = try {
+        io(block)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Log.w(TAG, "магазин: $what не пришло: ${error.message}")
+        if (error.isSessionLost()) onSessionLost()
+        null
     }
 
     fun wish(code: String, on: Boolean) {
@@ -597,9 +900,59 @@ class ShopModel(
         }
     }
 
+    /**
+     * Prices [pack] with a promo code. The code outlives the sheet for the
+     * session: a player short of money tops up on the site and comes back to
+     * the pack, and typing it again there is where the discount got lost.
+     * A remembered code that no longer fits is dropped quietly.
+     */
+    fun applyPackPromo(pack: RubyPack, code: String, quiet: Boolean = false) {
+        val clean = normalizePromo(code) ?: return
+        if (!take(KEY_PROMO)) return
+        mutable.update { it.copy(promoError = null) }
+        scope.launch {
+            try {
+                val promo = io { client.previewPackPromo(pack.code, clean) }
+                promoCode = promo.code
+                mutable.update { it.copy(packPromo = promo, promoError = null) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (error.isSessionLost()) onSessionLost()
+                if (quiet) {
+                    promoCode = null
+                } else {
+                    mutable.update { it.copy(promoError = textOf(error, tr("Промокод не подходит"))) }
+                }
+            } finally {
+                mutable.update { it.copy(busy = it.busy - KEY_PROMO) }
+            }
+        }
+    }
+
+    /** The pack sheet opened: a code remembered from earlier in the session is tried on this pack. */
+    fun packSheetOpened(pack: RubyPack) {
+        mutable.update { s -> s.copy(packPromo = s.packPromo?.takeIf { it.pack == pack.code }, promoError = null) }
+        val remembered = promoCode ?: return
+        if (mutable.value.packPromo == null) applyPackPromo(pack, remembered, quiet = true)
+    }
+
+    fun hasPromoCode(): Boolean = promoCode != null
+
+    fun clearPackPromo() {
+        promoCode = null
+        mutable.update { it.copy(packPromo = null, promoError = null) }
+    }
+
+    fun dismissPromoError() = mutable.update { it.copy(promoError = null) }
+
     fun buyPack(pack: RubyPack) {
+        val promo = mutable.value.packPromo?.takeIf { it.pack == pack.code }
         perform("pack:${pack.code}", tr("Пакет не оплатился — повтори")) {
-            val bought = io { client.buyPack(pack.code) }
+            val bought = io { client.buyPack(pack.code, promo?.code) }
+            // December's month offer brings an item: the wardrobe learns about it.
+            onInventoryChanged()
+            if (promo != null) clearPackPromo()
             mutable.update { s ->
                 s.copy(balance = bought.balance, reveal = reveal(KICKER_CREDITED, listOf(RevealCard(RewardKind.RUBIES, amount = bought.rubies))))
             }
@@ -666,6 +1019,16 @@ class ShopModel(
     }
 
     /** The price was on the button and confirmed; the path moves only after the service takes the payment. */
+    /** «Взять» the gold colourway of a workshop item (desktop EventFeed pickWeeklyGold). */
+    fun pickWeeklyGold(item: RubyItem) {
+        perform("weekly", tr("Награда не забралась — повтори")) {
+            val result = io { client.pickWeeklyGold(item.code) }
+            val got = result.granted.takeIf { it.code.isNotBlank() } ?: item
+            mutable.update { s -> s.copy(weekly = ShopLoad(WeeklyAny.Path(result.path)), reveal = reveal(KICKER_WEEKLY, listOf(itemCard(got)))) }
+            onInventoryChanged()
+        }
+    }
+
     fun boostWeekly(path: WeeklyPath) {
         val boost = path.boost ?: return
         if (!boost.available || boost.missing <= 0) return
@@ -703,10 +1066,10 @@ class ShopModel(
      * "Докупить фрагменты": one purchase for the chest summary, the started items
      * and the newcomer gift. The item is the player's only after the service answers.
      */
-    fun completeFragments(item: RubyItem, celebrate: Boolean) {
+    fun completeFragments(item: RubyItem, celebrate: Boolean, price: Long? = null) {
         val code = item.code
         perform("fragments:$code", tr("Фрагменты не докупились — повтори")) {
-            val result = io { client.completeFragments(code) }
+            val result = io { client.completeFragments(code, price) }
             val got = result.granted.firstOrNull() ?: item
             mutable.update { s ->
                 s.copy(
@@ -835,18 +1198,23 @@ class ShopModel(
     }
 
     /** A fresh unpaid link of the same tier is reused for a while: a new subscription per tap left a trail of "awaiting payment". */
-    fun subscribePlus(tier: PlusTier = PlusTier.PLUS) {
+    fun pickPlusTerm(months: Int) = mutable.update { it.copy(plusMonths = months) }
+
+    fun subscribePlus(tier: PlusTier = PlusTier.PLUS, stripe: Boolean = false) {
+        val months = if (stripe) 1 else mutable.value.plus.data?.chosenTerm(tier.name, mutable.value.plusMonths)?.months ?: 1
+        val way = (if (stripe) "stripe" else "gateway") + ":" + months
         val cached = payLink
-        if (cached != null && payTier == tier && SystemClock.elapsedRealtime() - payLinkAt < PAY_LINK_TTL_MS) {
+        if (cached != null && payTier == tier && payWay == way && SystemClock.elapsedRealtime() - payLinkAt < PAY_LINK_TTL_MS) {
             awaitingPayment = true
             mutable.update { it.copy(link = ShopLink(serials.incrementAndGet(), cached.url)) }
             return
         }
         perform("plus", tr("Подписка не оформилась — повтори")) {
-            val url = io { client.subscribePlus(tier.name) }
+            val url = io { client.subscribePlus(tier.name, stripe, months) }
             val link = ShopLink(serials.incrementAndGet(), url)
             payLink = link
             payTier = tier
+            payWay = way
             payLinkAt = SystemClock.elapsedRealtime()
             awaitingPayment = true
             mutable.update { it.copy(link = link) }
@@ -858,6 +1226,11 @@ class ShopModel(
         payLink != null && payTier == tier && SystemClock.elapsedRealtime() - payLinkAt < PAY_LINK_TTL_MS
 
     fun buySet(set: ShopSet, way: SetColorway) {
+        if (!payablePrice(way.price)) {
+            notice(tr("Цена набора ещё не пришла — обновляю магазин"), true)
+            loadSets()
+            return
+        }
         perform("set:${set.id}", tr("Набор не купился — повтори")) {
             try {
                 val bought = io { client.buySet(set.id, way.name, way.price) }
@@ -996,46 +1369,133 @@ class ShopModel(
         }
     }
 
-    fun claimTelegram() {
-        perform("telegram", tr("Подписка не проверилась — повтори")) {
-            try {
-                val answer = io { client.claimTelegram() }
-                mutable.update { s -> s.copy(telegram = answer, balance = answer.balance ?: s.balance) }
-                creditSocial(answer.granted, answer.amount, tr("Награда за подписку уже забрана"))
-            } catch (failed: Throwable) {
-                if (failed !is CancellationException) loadSocial()
-                throw failed
+    /**
+     * The tile's main button, by step: link the account, open the channel or
+     * server, or check. Opening is remembered (half an hour), the service
+     * cannot see a followed link.
+     */
+    fun goTask(kind: TaskKind) {
+        val state = mutable.value
+        val step = state.taskStep(kind)
+        if (step == TaskStep.HIDDEN || state.busy.any { it == kind.wire || it == KEY_TASK_LINK }) return
+        mutable.update { it.copy(taskFail = it.taskFail - kind) }
+        when (step) {
+            TaskStep.CHECK -> claimTask(kind)
+            TaskStep.LINK, TaskStep.LINK_WAIT -> if (kind == TaskKind.TELEGRAM) {
+                val bot = telegramLink(state.telegram?.botUrl) ?: return failTask(kind, TaskFailure.NET, step)
+                openChecked(bot)
+                markOpened(kind, link = true)
+            } else {
+                linkDiscord(step)
             }
+            TaskStep.JOIN -> {
+                val url = joinUrl(kind) ?: return failTask(kind, TaskFailure.NET, step)
+                openChecked(url)
+                markOpened(kind, join = true)
+            }
+            TaskStep.HIDDEN -> Unit
         }
     }
 
-    fun claimDiscord() {
-        perform("discord", tr("Сервер Discord не проверился — повтори")) {
-            try {
-                val answer = io { client.claimDiscord() }
-                mutable.update { s -> s.copy(discord = answer, balance = answer.balance ?: s.balance) }
-                creditSocial(answer.granted, answer.amount, tr("Награда за Discord уже забрана"))
-            } catch (failed: Throwable) {
-                if (failed !is CancellationException) loadSocial()
-                throw failed
+    /** «Подписаться» / «Вступить» next to «Проверить»: the channel again, the step stays. */
+    fun openTask(kind: TaskKind) {
+        joinUrl(kind)?.let(::openChecked)
+    }
+
+    /** «Другой аккаунт»: the subscription is not seen on the linked Telegram, so the link starts over. */
+    fun relinkTelegram() {
+        if (!take(TaskKind.TELEGRAM.wire)) return
+        launchTaken(TaskKind.TELEGRAM.wire, tr("Не получилось отвязать Telegram, попробуй ещё раз"), rollback = {}) {
+            io { client.unlinkTelegram() }
+            mutable.update { s ->
+                s.copy(
+                    telegram = s.telegram?.copy(linked = false, linkedAs = null),
+                    taskFail = s.taskFail - TaskKind.TELEGRAM,
+                )
             }
+            markOpened(TaskKind.TELEGRAM, reset = true)
+            loadSocial()
         }
     }
 
-    private fun creditSocial(granted: Boolean, amount: Long, already: String) {
-        if (!granted) {
-            notice(already, false)
-            return
+    private fun claimTask(kind: TaskKind) {
+        if (!take(kind.wire)) return
+        scope.launch {
+            try {
+                val (granted, amount, balance) = when (kind) {
+                    TaskKind.TELEGRAM -> io { client.claimTelegram() }.let { answer ->
+                        mutable.update { it.copy(telegram = answer) }
+                        Triple(answer.granted, answer.amount, answer.balance)
+                    }
+                    TaskKind.DISCORD -> io { client.claimDiscord() }.let { answer ->
+                        mutable.update { it.copy(discord = answer) }
+                        Triple(answer.granted, answer.amount, answer.balance)
+                    }
+                }
+                // The tile says «Начислено» itself; the balance in the head moves, no second banner.
+                mutable.update { s -> s.copy(balance = balance ?: s.balance, taskDone = s.taskDone + (kind to TaskDone(if (granted) amount else 0))) }
+                if (granted) delay(TASK_DONE_MS)
+                mutable.update { s -> s.copy(taskDone = s.taskDone + (kind to TaskDone(if (granted) amount else 0, gone = true))) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Log.w(TAG, "задание ${kind.wire} не проверилось: ${error.message}")
+                val why = SocialTasks.claimFailure(error)
+                if (why == TaskFailure.AUTH && error.isSessionLost()) onSessionLost()
+                failTask(kind, why, TaskStep.CHECK)
+                // The service may have said «link first»: a fresh view moves the tile back to linking.
+                loadSocial()
+            } finally {
+                mutable.update { it.copy(busy = it.busy - kind.wire) }
+            }
         }
-        val shown = reveal(KICKER_CREDITED, listOf(RevealCard(RewardKind.RUBIES, amount = amount)))
-        mutable.update { s -> if (s.reveal == null) s.copy(reveal = shown) else s }
     }
 
     /** The Discord account link is the site's OAuth page; the reward is checked when the player comes back. */
-    fun linkDiscord() {
-        perform("discord-link", tr("Не получилось открыть привязку Discord, попробуй ещё раз")) {
-            val url = io { client.discordLinkUrl() }
-            mutable.update { it.copy(link = ShopLink(serials.incrementAndGet(), url)) }
+    private fun linkDiscord(step: TaskStep) {
+        if (!take(KEY_TASK_LINK)) return
+        scope.launch {
+            try {
+                val url = io { client.discordLinkUrl() }
+                openChecked(url)
+                markOpened(TaskKind.DISCORD, link = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (error.isSessionLost()) onSessionLost()
+                failTask(TaskKind.DISCORD, TaskFailure.LINK, step)
+            } finally {
+                mutable.update { it.copy(busy = it.busy - KEY_TASK_LINK) }
+            }
+        }
+    }
+
+    private fun joinUrl(kind: TaskKind): String? = when (kind) {
+        TaskKind.TELEGRAM -> telegramLink(mutable.value.telegram?.channelUrl)
+        TaskKind.DISCORD -> discordInvite(mutable.value.discord?.inviteUrl)
+    }
+
+    private fun failTask(kind: TaskKind, why: TaskFailure, at: TaskStep) {
+        mutable.update { it.copy(taskFail = it.taskFail + (kind to TaskFail(why, at))) }
+    }
+
+    private fun markOpened(kind: TaskKind, link: Boolean = false, join: Boolean = false, reset: Boolean = false) {
+        var saved: Map<TaskKind, TaskOpened> = emptyMap()
+        mutable.update { s ->
+            val was = s.taskOpened[kind] ?: TaskOpened()
+            val next = if (reset) TaskOpened() else TaskOpened(link = was.link || link, join = was.join || join)
+            saved = s.taskOpened + (kind to next)
+            s.copy(taskOpened = saved)
+        }
+        val text = SocialTasks.serializeOpened(saved, System.currentTimeMillis())
+        scope.launch { io { runCatching { container.vault.write(KEY_TASKS_OPENED, text) } } }
+    }
+
+    private fun restoreOpened() {
+        scope.launch {
+            val raw = io { runCatching { container.vault.read(KEY_TASKS_OPENED) }.getOrNull() }
+            val opened = SocialTasks.parseOpened(raw, System.currentTimeMillis())
+            mutable.update { s -> if (s.taskOpened.isEmpty()) s.copy(taskOpened = opened) else s }
         }
     }
 
@@ -1072,6 +1532,8 @@ class ShopModel(
         tickets.clear()
         contents.clear()
         welcomeTried = false
+        offered.clear()
+        promoCode = null
         payLink = null
         payTier = PlusTier.PLUS
         awaitingPayment = false
@@ -1105,8 +1567,9 @@ class ShopModel(
     )
 
     private fun loadSocial() {
-        quiet("telegram", { client.telegram() }, onError = { it.copy(telegram = null) }) { s, v -> s.copy(telegram = v) }
-        quiet("discord", { client.discord() }, onError = { it.copy(discord = null) }) { s, v -> s.copy(discord = v) }
+        // A failed background refresh keeps the task on screen: hiding it mid-step lost the player's place (desktop 1c655626).
+        quiet("telegram", { client.telegram() }) { s, v -> s.copy(telegram = v) }
+        quiet("discord", { client.discord() }) { s, v -> s.copy(discord = v) }
     }
 
     private fun loadRules() {
@@ -1116,15 +1579,32 @@ class ShopModel(
 
     private fun loadDaily() = load("daily", { client.daily() }, { it.daily }, { s, v -> s.copy(daily = v) })
 
-    private fun loadChests() = load("chests", { client.chests() }, { it.chests }, { s, v -> s.copy(chests = v) })
+    private fun loadChests() = load("chests", { client.chests() }, { it.chests }, { s, v -> s.copy(chests = v) }, after = { replayUnseen(mutable.value.pendingChests) })
 
     private fun loadStore() = load(
         "store",
         { client.shop() },
         { it.store },
         { s, v -> s.copy(store = v) },
-        also = { s, day -> s.copy(balance = day.balance, shards = day.shards) },
+        also = { s, day ->
+            announceWishes(day)
+            s.copy(balance = day.balance, shards = day.shards)
+        },
     )
+
+    /** Announced in this run: the store reloads many times a day, the notice comes once per item. */
+    private val wishToasted = ConcurrentHashMap.newKeySet<String>()
+
+    /** «Из «Хочу» на витрине»: once per item and shop day (desktop giftState.setDay). */
+    private fun announceWishes(day: ShopDay) {
+        scope.launch {
+            val seen = io { runCatching { container.vault.read(KEY_WISH_SEEN) }.getOrNull() }
+            val loud = Wishes.fresh(day, seen).filter { wishToasted.add(it.code) }
+            if (loud.isEmpty()) return@launch
+            notice(tr("Из «Хочу» на витрине: {list}", loud.joinToString(", ") { it.name }), false)
+            io { runCatching { container.vault.write(KEY_WISH_SEEN, Wishes.seenRecord(day, seen, loud.map { it.code })) } }
+        }
+    }
 
     private fun loadWorkshop() = load(
         "workshop",
@@ -1236,12 +1716,19 @@ class ShopModel(
         return taken
     }
 
-    private fun perform(key: String, fallback: String, block: suspend () -> Unit) {
+    private fun perform(key: String, fallback: String, refused: ((Throwable) -> Boolean)? = null, block: suspend () -> Unit) {
         if (!take(key)) return
-        launchTaken(key, fallback, rollback = {}, block = block)
+        launchTaken(key, fallback, rollback = {}, refused = refused, block = block)
     }
 
-    private fun launchTaken(key: String, fallback: String, rollback: () -> Unit, block: suspend () -> Unit) {
+    /** [refused] answers an error itself when it returns true: the error is then not shown as a notice. */
+    private fun launchTaken(
+        key: String,
+        fallback: String,
+        rollback: () -> Unit,
+        refused: ((Throwable) -> Boolean)? = null,
+        block: suspend () -> Unit,
+    ) {
         scope.launch {
             try {
                 block()
@@ -1251,6 +1738,7 @@ class ShopModel(
                 Log.w(TAG, "магазин: $key не удалось: ${error.message}")
                 rollback()
                 when {
+                    refused?.invoke(error) == true -> Unit
                     error is WalletShort -> mutable.update { it.copy(walletShort = true) }
                     else -> {
                         if (error.isSessionLost()) onSessionLost()
@@ -1272,6 +1760,8 @@ class ShopModel(
         const val TAG = "millida-shop"
         const val STALE_MS = 60_000L
         const val PAY_LINK_TTL_MS = 15 * 60_000L
+        const val GRANT_CHECKS = 3
+        const val GRANT_STEP_MS = 1_000L
         const val PLUS_MANAGE_URL = "https://millida.net/profile#plus"
         val LOAD_FALLBACK: String get() = tr("Не загрузилось — нажми «Повторить»")
         val KICKER_DAILY: String get() = tr("Бонус за вход")
@@ -1288,10 +1778,24 @@ class ShopModel(
         val KICKER_PLUS: String get() = tr("Подписка")
         val KICKER_CREATOR: String get() = tr("Код автора")
         const val KEY_CREATOR = "creator"
+        const val KEY_PROMO = PROMO_BUSY
+        const val KEY_TASK_LINK = "discord-link"
+        const val KEY_TASKS_OPENED = "shop-tasks-opened"
+        const val KEY_FIRE_OUT = "nyfire-out"
+        const val KEY_WISH_SEEN = "wish-seen"
+        const val KEY_CALENDAR_AUTO = "nycal-auto"
+        const val TASK_DONE_MS = 1_700L
         val CREATOR_FALLBACK: String get() = tr("Не получилось, попробуй позже")
         const val WELCOME_KEY = "shop-welcome-claimed"
     }
 }
+
+internal const val PROMO_BUSY = "pack-promo"
+
+data class TaskFail(val why: TaskFailure, val at: TaskStep)
+
+/** A task that paid: «Начислено» with the sum, then the tile folds ([gone]). */
+data class TaskDone(val amount: Long, val gone: Boolean = false)
 
 object RewardKind {
     const val RUBIES = "RUBIES"
@@ -1345,10 +1849,11 @@ private fun isFresh(drop: ChestDrop): Boolean =
 private fun dropCard(drop: ChestDrop): RevealCard {
     val variant = drop.variant
     val item = drop.item?.let { base ->
+        val coded = base.copy(code = chestItemCode(base.code, variant?.name))
         if (variant?.from.isNullOrBlank() || variant?.color.isNullOrBlank()) {
-            base
+            coded
         } else {
-            base.copy(color = variant?.color.orEmpty(), tintFrom = variant?.from.orEmpty())
+            coded.copy(color = variant?.color.orEmpty(), tintFrom = variant?.from.orEmpty())
         }
     }
     return RevealCard(
@@ -1470,6 +1975,9 @@ private fun Throwable.isSessionLost(): Boolean =
     generateSequence(this) { current -> current.cause?.takeIf { it !== current } }
         .take(8)
         .any { it is Unauthorized || it is SignInRequired }
+
+/** Why a gift did not go: the text the player reads, and whether the wallet is the reason (then the top-up is offered). */
+data class GiftRefusal(val text: String, val wallet: Boolean)
 
 private fun textOf(error: Throwable, fallback: String): String = when {
     error.isSessionLost() -> tr("Вход Millida истёк — войди заново")

@@ -1,0 +1,86 @@
+diff --git a/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp b/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
+index c7eee88..2a74bad 100644
+--- a/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
++++ b/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
+@@ -225,6 +225,48 @@ std::string forceSupporterOutput(const std::string& glslCode) {
+     return result;
+ }
+ 
++// GLSL ES allows only constant indices into a fragment output array, desktop GLSL allows any
++// (Minecraft 26.3 writes its wavelet transparency outputs in a loop). Such an array is written
++// through a private copy, and the real outputs are filled from it with constant indices after
++// the original main returns.
++std::string stageIndexedFragmentOutputs(const std::string& essl) {
++    static const std::regex outputArray(
++        R"(((?:layout\s*\([^)]*\)\s*)?out\s+((?:highp|mediump|lowp)\s+)?(\w+)\s+(\w+)\s*\[\s*(\d+)\s*\]\s*;))");
++    struct Staged {
++        std::string name;
++        int size;
++    };
++    std::vector<Staged> staged;
++    std::string result = essl;
++    for (std::sregex_iterator it(essl.begin(), essl.end(), outputArray), end; it != end; ++it) {
++        const std::string name = (*it)[4].str();
++        const std::regex dynamicIndex("\\b" + name + R"(\s*\[\s*[^\s\d\]])");
++        if (!std::regex_search(essl, dynamicIndex)) continue;
++        const std::string declaration = (*it)[1].str();
++        const std::string stage = name + "_mg_staged";
++        const std::regex uses("\\b" + name + "\\b");
++        const size_t at = result.find(declaration);
++        if (at == std::string::npos) continue;
++        const std::string head = result.substr(0, at + declaration.size());
++        const std::string tail = std::regex_replace(result.substr(at + declaration.size()), uses, stage);
++        result = head + "\n" + (*it)[2].str() + (*it)[3].str() + " " + stage + "[" + (*it)[5].str() + "];" + tail;
++        staged.push_back({name, std::stoi((*it)[5].str())});
++    }
++    if (staged.empty()) return essl;
++    static const std::regex mainSignature(R"(\bvoid\s+main\s*\(\s*(void)?\s*\))");
++    if (!std::regex_search(result, mainSignature)) return essl;
++    result = std::regex_replace(result, mainSignature, "void mg_staged_main()");
++    result += "\nvoid main()\n{\n    mg_staged_main();\n";
++    for (const auto& output : staged) {
++        for (int index = 0; index < output.size; index++) {
++            const std::string slot = "[" + std::to_string(index) + "]";
++            result += "    " + output.name + slot + " = " + output.name + "_mg_staged" + slot + ";\n";
++        }
++    }
++    result += "}\n";
++    return result;
++}
++
+ std::string removeLayoutBinding(const std::string& glslCode) {
+     static std::regex bindingRegex(R"(layout\s*\(\s*binding\s*=\s*\d+\s*\)\s*)");
+     std::string result = std::regex_replace(glslCode, bindingRegex, "");
+@@ -248,8 +290,14 @@ std::string process_uniform_declarations(const std::string& glslCode) {
+ 
+     result.reserve(glslCode.length());
+ 
++    const auto is_identifier_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+     while (scan_pos < length) {
+-        if (glslCode.compare(scan_pos, 7, "uniform") == 0) {
++        // Only the keyword counts: Minecraft 26.3 names its blocks _uniform_00_00 and
++        // _uniform_instance_00_00, and treating those as declarations cut statements in half.
++        const bool keyword = glslCode.compare(scan_pos, 7, "uniform") == 0 &&
++                             (scan_pos == 0 || !is_identifier_char(glslCode[scan_pos - 1])) &&
++                             (scan_pos + 7 >= length || !is_identifier_char(glslCode[scan_pos + 7]));
++        if (keyword) {
+             if (scan_pos > chunk_start) {
+                 result.append(glslCode, chunk_start, scan_pos - chunk_start);
+             }
+@@ -350,7 +398,7 @@ std::string GLSLtoGLSLES(const char* glsl_code, GLenum glsl_type, uint essl_vers
+                          int& return_code) {
+     std::string sha256_string(glsl_code);
+     sha256_string += "\n//" + std::to_string(MAJOR) + "." + std::to_string(MINOR) + "." + std::to_string(REVISION) +
+-                     "|" + std::to_string(essl_version);
++                     "|" + std::to_string(essl_version) + "|millida-1";
+     const char* cachedESSL = Cache::get_instance().get(sha256_string.c_str());
+     if (cachedESSL) {
+         LOG_D("GLSL Hit Cache:\n%s\n-->\n%s", glsl_code, cachedESSL)
+@@ -868,6 +916,7 @@ std::string GLSLtoGLSLES_2(const char* glsl_code, GLenum glsl_type, uint essl_ve
+         essl = removeLayoutBinding(essl);
+     }
+     essl = processOutColorLocations(essl);
++    if (glsl_type == GL_FRAGMENT_SHADER) essl = stageIndexedFragmentOutputs(essl);
+     essl = forceSupporterOutput(essl);
+ 
+     LOG_D("Originally GLSL to GLSL ES Complete: \n%s", essl.c_str())

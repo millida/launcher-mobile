@@ -188,4 +188,8 @@ data class FriendProfileCard(
     val lastServer: String? = null,
     val lastServerName: String? = null,
     val lastPlayedAt: Long? = null,
+    /** Where the friend is now, from their own heartbeat: game, launcher or web. */
+    val place: String? = null,
+    /** When the friendship became mutual, ms; absent on servers that do not send it yet. */
+    val friendsSince: Long? = null,
 )

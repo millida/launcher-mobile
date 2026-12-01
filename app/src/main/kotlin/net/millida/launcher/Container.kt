@@ -134,7 +134,7 @@ class Container(private val context: Context) {
     val wardrobe = WardrobeClient(millidaAuth)
     val microsoftAuth = MicrosoftAuth(Downloader.shared())
     val millidaMod = MillidaMod(layout, profiles, downloader)
-    val updates = UpdateClient(layout, downloader)
+    val updates = UpdateClient(layout, downloader, testing = { Prefs(context).testing })
     /**
      * A build can carry the runtime pack in its own assets. Then there is one
      * file to hand a player instead of two, and the first launch unpacks it
@@ -204,7 +204,9 @@ class Container(private val context: Context) {
             RuntimeImport.installed(layout, PROCESSOR_JAVA)
                 ?: runtimeInstaller().install(PROCESSOR_JAVA, runner.abi, null)
         },
-        heapMb = { ForgeProcessorService.heapFor(deviceMemory().availableMb) },
+        // availMem leaves out the cached apps the system drops for a foreground job: 83 installs of 76 players
+        // (27-30.11.2026) ended with «установщик загрузчика закрылся… не хватило памяти» on a heap cut to it.
+        heapMb = { ForgeProcessorService.heapFor(net.millida.launcher.core.MemoryTuning.reclaimableMb(deviceMemory())) },
     )
     val forge = ForgeFamilyInstaller(
         layout, downloader, ForgeVersions(loaderMirror), loaderMirror, processorRunner, installer,

@@ -72,13 +72,13 @@ import net.millida.launcher.ui.catalog.ItemJob
 import net.millida.launcher.ui.catalog.ModpackJob
 import net.millida.launcher.ui.catalog.TargetPickerSheet
 import net.millida.launcher.ui.catalog.AiBuilderModel
-import net.millida.launcher.ui.catalog.AiBuilderSheet
 import net.millida.launcher.ui.catalog.MillidaDetailSheet
 import net.millida.launcher.ui.catalog.MillidaItemPage
 import net.millida.launcher.ui.catalog.MillidaShelfModel
 import net.millida.launcher.ui.catalog.PurchasesSheet
 import net.millida.launcher.ui.catalog.millidaContentShelf
 import net.millida.launcher.ui.catalog.millidaShelf
+import net.millida.launcher.ui.milli.MilliSheet
 
 private const val CATALOG_LOAD_AHEAD = 5
 private const val MILLIDA_SEARCH_DEBOUNCE_MS = 350L
@@ -128,7 +128,6 @@ fun CatalogScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
     }
     LaunchedEffect(showsContent, target?.id) { if (showsContent) content.refreshInstalled() }
 
-    val aiBuilder = model.aiBuilder
     val scope = rememberCoroutineScope()
 
     fun startNewBuild(kindId: String, title: String, versions: List<String>, loaders: List<String>, then: () -> Unit) {
@@ -141,7 +140,7 @@ fun CatalogScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
             then()
         }
     }
-    val ai = aiBuilder.state.collectAsStateWithLifecycle().value
+    val milliState = model.milli.state.collectAsStateWithLifecycle().value
 
     val nearEnd by remember(listState) {
         derivedStateOf {
@@ -241,7 +240,11 @@ fun CatalogScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
         )
     }
     val aiRow: @Composable () -> Unit = {
-        MListRow(title = tr("Собрать с ИИ"), icon = MIcons.sparkle, onClick = aiBuilder::open)
+        MListRow(
+            title = tr("Собрать с Милли"),
+            icon = MIcons.sparkle,
+            onClick = { model.milli.open() },
+        )
     }
     val favourites: LazyListScope.() -> Unit = {
         starredItems(
@@ -538,23 +541,21 @@ fun CatalogScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
             onKey = { shelf.openKey(detail.slug, detail.title, "") },
             onRetry = shelf::retryDetail,
             onSite = { shelf.openOnSite(MillidaShelfModel.SECTION, detail.slug) },
+            onContents = shelf::loadContents,
         )
     }
 
-    if (ai.open) {
-        AiBuilderSheet(
-            ai = ai,
+    if (milliState.open) {
+        MilliSheet(
+            milli = model.milli,
+            state = milliState,
             signedIn = state.millidaSignedIn,
             job = cs.modpack?.takeIf { it.key.startsWith(AiBuilderModel.JOB_PREFIX) },
-            busy = cs.modpack != null,
-            onPrompt = aiBuilder::setPrompt,
-            onBuild = aiBuilder::build,
-            onTitle = aiBuilder::setTitle,
-            onToggle = aiBuilder::toggle,
-            onCreate = aiBuilder::create,
-            onReset = aiBuilder::reset,
             onSignIn = model::loginMillida,
-            onDismiss = aiBuilder::close,
+            onPlus = {
+                model.milli.close()
+                model.open(Screen.PLUS)
+            },
         )
     }
 

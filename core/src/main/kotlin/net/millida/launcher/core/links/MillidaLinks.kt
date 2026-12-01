@@ -34,6 +34,18 @@ sealed interface MillidaLink {
 
     /** `invite/<CODE>` from a friend's referral link: the code is offered, never applied by itself. */
     data class Invite(val code: String) : MillidaLink
+
+    /** `shop`, `skins`, `friends`, `hosting`, `servers`, `plus`: the site hands off to a screen. */
+    data class Screen(val target: String) : MillidaLink
+
+    /** `party/<CODE>`: the party to join, after «Вступить». */
+    data class Party(val code: String) : MillidaLink
+
+    /** `chat/<userId>`: the conversation opens, nothing is sent. */
+    data class Chat(val userId: String) : MillidaLink
+
+    /** `build?version=&loader=&name=`: «Новая сборка» with the fields filled (desktop setNewBuildPreset). */
+    data class NewBuild(val version: String?, val loader: String?, val name: String?) : MillidaLink
 }
 
 /**
@@ -71,6 +83,8 @@ object MillidaLinks {
     private val LOADER = Regex("^[a-z][a-z0-9_-]{0,23}$")
     private val CODE_SHAPE = Regex("^[A-Za-z0-9-]{8,16}$")
     private val INVITE_CODE = Regex("^[A-Za-z0-9]{1,16}$")
+    private val USER_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private val SCREENS = setOf("shop", "rubies", "skins", "friends", "hosting", "servers", "plus")
     private val HOST_LABEL = Regex("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
     private val CONTROL = Regex("[\\u0000-\\u001f\\u007f<>]")
     private val SPACES = Regex("\\s+")
@@ -95,6 +109,13 @@ object MillidaLinks {
             "join" -> join(parts, query)
             "pack" -> pack(parts, query)
             "invite" -> invite(parts, query)
+            in SCREENS -> if (parts.isEmpty()) MillidaLink.Screen(if (action == "rubies") "shop" else action) else null
+            // `open/<slug>`: a catalogue pack's page, the same sheet the site's «Установить» opens.
+            "open" -> single(parts, query.first("slug"))?.takeIf { SLUG.matches(it) }?.let { MillidaLink.Install(section = "modpacks", slug = it) }
+            "build" -> if (parts.isEmpty()) newBuild(query) else null
+            "chat" -> single(parts, query.first("user"))?.takeIf { USER_ID.matches(it) }?.let { MillidaLink.Chat(it) }
+            "party" -> single(parts, query.first("code"))?.takeIf { net.millida.launcher.core.party.PartyCodes.valid(it) }
+                ?.let { MillidaLink.Party(net.millida.launcher.core.party.PartyCodes.normalize(it)) }
             else -> null
         }
     }
@@ -129,6 +150,15 @@ object MillidaLinks {
             packOnly = action == "modpack",
         )
     }
+
+    private fun newBuild(query: Query): MillidaLink =
+        MillidaLink.NewBuild(
+            version = query.first("version")?.trim()?.takeIf { VERSION.matches(it) },
+            loader = query.first("loader")?.trim()?.lowercase()?.takeIf { it in BUILD_LOADERS },
+            name = linkName(query.first("name")),
+        )
+
+    private val BUILD_LOADERS = setOf("vanilla", "fabric", "quilt", "forge", "neoforge")
 
     private fun project(parts: List<String>, query: Query): MillidaLink? {
         val slug = single(parts, query.first("slug")) ?: return null

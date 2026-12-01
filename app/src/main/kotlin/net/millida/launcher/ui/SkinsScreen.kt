@@ -124,9 +124,17 @@ fun SkinsScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = M
     val cosmetics by wardrobe.state.collectAsState()
     val shop by model.shop.state.collectAsState()
     var purchase by remember { mutableStateOf<TryOnPurchase?>(null) }
-    val tryOnBill = remember(cosmetics.fitting, cosmetics.owned) { WardrobeBill.of(cosmetics.fitting, cosmetics.owned) }
-    val billed = state.millidaSignedIn && !tryOnBill.isEmpty
+    val localBill = remember(cosmetics.fitting, cosmetics.owned) { WardrobeBill.of(cosmetics.fitting, cosmetics.owned) }
+    val billed = state.millidaSignedIn && !localBill.isEmpty
     LaunchedEffect(billed) { if (billed) model.shop.refreshBalance() }
+    // The bar shows the service's price (PLUS, fragments, owned colourways), the same number the purchase sends.
+    var quotes by remember { mutableStateOf<Map<String, Long?>?>(null) }
+    val billCodes = remember(localBill) { localBill.items.map { it.id } }
+    LaunchedEffect(billCodes, billed) {
+        quotes = null
+        if (billed) quotes = model.shop.quoteWardrobe(billCodes)
+    }
+    val tryOnBill = remember(localBill, quotes) { quotes?.let { localBill.quoted(it) } ?: localBill }
     val account = state.account
     val target = wearTargetOf(state)
     val look = characterLookOf(state, licence, target)
@@ -452,7 +460,23 @@ fun SkinsScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = M
                 buying = shop.isBusy(WARDROBE_PURCHASE),
                 canBuy = cosmetics.busy.isEmpty(),
                 onClear = wardrobe::clearFitting,
-                onBuy = { purchase = TryOnPurchase.of(tryOnBill, shop.balance) },
+                onBuy = {
+                    scope.launch {
+                        val answer = model.shop.quoteWardrobeWhy(billCodes)
+                        if (answer == null) {
+                            model.notice(tr("Не удалось узнать цену, попробуй ещё раз"), true)
+                            return@launch
+                        }
+                        val fresh = answer.prices
+                        quotes = fresh
+                        val bill = localBill.quoted(fresh)
+                        if (bill.isEmpty) {
+                            model.notice(answer.refusal(billCodes), true)
+                        } else {
+                            purchase = TryOnPurchase.of(bill, shop.balance)
+                        }
+                    }
+                },
                 onSignIn = model::loginMillida,
                 onShop = { model.open(Screen.SHOP) },
             )
@@ -528,7 +552,7 @@ fun SkinsScreen(state: UiState, model: LauncherViewModel, modifier: Modifier = M
     purchase?.let { prompt ->
         TryOnPurchaseDialog(
             prompt = prompt,
-            onBuy = { bill -> model.buyTryOn(bill.items) },
+            onBuy = { bill -> model.buyTryOn(bill) },
             onTopUp = model.shop::topUp,
             onPacks = { model.open(Screen.SHOP) },
             onDismiss = { purchase = null },

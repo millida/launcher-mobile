@@ -8,6 +8,7 @@ import android.view.Surface
 import com.movtery.zalithlauncher.bridge.LoggerBridge
 import com.movtery.zalithlauncher.bridge.ZLBridge
 import com.oracle.dalvik.VMLauncher
+import net.millida.launcher.core.MemoryTuning
 import net.millida.launcher.core.game.AngelicaGlesSettings
 import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.launch.LaunchSpec
@@ -554,6 +555,7 @@ class PackRuntime(
         } else {
             out += "-XX:+UseSerialGC"
         }
+        out += MemoryTuning.pauseFlags(runtime.javaMajor)
         out += "-XX:-OmitStackTraceInFastThrow"
         out += "-XX:ActiveProcessorCount=${Runtime.getRuntime().availableProcessors()}"
         // The Android emulator on Apple M4/M5 reports SVE that the guest cannot execute: the

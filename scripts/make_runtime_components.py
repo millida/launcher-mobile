@@ -274,12 +274,21 @@ def pack_for(sources, abi):
     return packs[abi]
 
 
-def add_downloaded_files(folder, component, sources, cache):
+def add_downloaded_files(folder, component, sources, cache, built, abi):
     for item in component.get("addFiles", []):
-        archive = fetch_pinned(item["download"], sources["downloads"][item["download"]], cache)
         destination = safe_join(folder, item["as"])
         if os.path.exists(destination):
             fail("{}: {} уже есть в компоненте, подмена запрещена".format(component["id"], item["as"]))
+        if "fromBuild" in item:
+            name = item["fromBuild"]
+            if name not in built:
+                fail("{}: {} собирается заранее: передай --built {}=ПАПКА".format(component["id"], item["as"], name))
+            produced = safe_join(built[name], item["path"].replace("{abi}", abi))
+            if not os.path.isfile(produced):
+                fail("в сборке {} нет {}".format(name, item["path"].replace("{abi}", abi)))
+            shutil.copyfile(produced, destination)
+            continue
+        archive = fetch_pinned(item["download"], sources["downloads"][item["download"]], cache)
         with zipfile.ZipFile(archive) as source:
             if item["member"] not in source.namelist():
                 fail("в {} нет {}".format(item["download"], item["member"]))
@@ -389,7 +398,7 @@ def main():
             shutil.copytree(built[name], folder, dirs_exist_ok=True)
         else:
             fail("у компонента {} не указан источник".format(component["id"]))
-        add_downloaded_files(folder, component, sources, args.cache)
+        add_downloaded_files(folder, component, sources, args.cache, built, args.abi)
         require_abi_libraries(folder, args.abi, component["id"] + "/")
         if component["category"] == "jre":
             check_jre(folder, component["major"], args.abi)

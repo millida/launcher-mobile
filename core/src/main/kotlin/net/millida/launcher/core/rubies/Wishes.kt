@@ -54,6 +54,32 @@ object Wishes {
         return WishList(sorted(items), total, max(0L, total - balance))
     }
 
+    /** Wished items on today's shelves that the player does not have yet (desktop wish.ts wishedInShop). */
+    fun inShop(day: ShopDay): List<RubyItem> {
+        val want = day.wishlist.toSet()
+        return shopCards(day).map { it.first }.filter { it.item.code in want && !it.owned }.map { it.item }.distinctBy { it.code }
+    }
+
+    /**
+     * The ones not announced yet in this shop day. [seen] is what was stored
+     * last time: "refreshAt|code,code"; another day's record counts as empty.
+     */
+    fun fresh(day: ShopDay, seen: String?): List<RubyItem> {
+        val known = seenCodes(day.day.refreshAt, seen)
+        return inShop(day).filter { it.code !in known }
+    }
+
+    /** The record to store after announcing [codes] in this shop day. */
+    fun seenRecord(day: ShopDay, seen: String?, codes: List<String>): String =
+        day.day.refreshAt + "|" + (seenCodes(day.day.refreshAt, seen) + codes).joinToString(",")
+
+    private fun seenCodes(dayKey: String, seen: String?): Set<String> {
+        val raw = seen ?: return emptySet()
+        val cut = raw.indexOf('|')
+        if (cut < 0 || raw.substring(0, cut) != dayKey) return emptySet()
+        return raw.substring(cut + 1).split(',').filter { it.isNotBlank() }.toSet()
+    }
+
     fun sorted(list: List<WishEntry>): List<WishEntry> = list.sortedWith(
         compareBy<WishEntry> { it.status.ordinal }.thenBy { entry ->
             entry.returnsAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: Long.MAX_VALUE

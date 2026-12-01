@@ -7,6 +7,7 @@ import net.millida.launcher.core.i18n.I18n
 import net.millida.launcher.core.i18n.Locales
 import net.millida.launcher.core.hud.HudKeys
 import net.millida.launcher.core.hud.HudKind
+import net.millida.launcher.core.hud.HudLayout
 import net.millida.launcher.core.hud.HudPresets
 import net.millida.launcher.core.hud.HudStore
 import net.millida.launcher.core.hud.HudVisibility
@@ -355,5 +356,18 @@ class HudLayoutTest {
         assertEquals("подпись правого Shift", "Меню Millida", preset.controls.first { it.id == "mod-menu" }.label)
         assertEquals("раскладка находится по имени для сброса кнопок", preset.controls, HudPresets.byName(HudPresets.MODS)?.controls)
         assertTrue("правый Shift не повторяется, иначе меню мигает", !HudKeys.repeats(HudKeys.RIGHT_SHIFT))
+    }
+
+    @Test
+    fun `новая кнопка из редактора встаёт над панелью и не теряет соседей`() {
+        val layout = HudPresets.bedrock()
+        val next = layout.spawn(HudControl("jump", "Прыжок", HudKind.KEY, code = HudKeys.SPACE, x = 0.5f, y = 0.5f))
+        val added = next.controls.last()
+        assertEquals("кнопка добавлена в конец", layout.controls.size + 1, next.controls.size)
+        assertEquals("кнопка в верхней полосе, панель снизу её не закрывает", HudLayout.SPAWN_Y, added.y, 0f)
+        assertEquals("по горизонтали место не меняется", 0.5f, added.x, 0f)
+        assertTrue("id не совпадает с уже стоящими", layout.controls.none { it.id == added.id })
+        val anchored = HudControl("more", "", HudKind.HOTBAR_MORE, y = 0.9f)
+        assertEquals("кнопка у хотбара остаётся у хотбара", 0.9f, layout.spawn(anchored).controls.last().y, 0f)
     }
 }

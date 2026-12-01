@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import net.millida.launcher.core.catalog.MillidaCard
 import net.millida.launcher.core.catalog.MillidaFilters
@@ -218,6 +219,7 @@ internal fun MillidaDetailSheet(
     onKey: () -> Unit,
     onRetry: () -> Unit,
     onSite: () -> Unit,
+    onContents: () -> Unit = {},
 ) {
     val colors = millida
     MBottomSheet(onDismiss = onDismiss) {
@@ -259,6 +261,10 @@ internal fun MillidaDetailSheet(
         if (detail.summary.isNotBlank()) {
             Spacer(Modifier.height(14.dp))
             Text(detail.summary, style = MillidaType.body, color = colors.fgMuted)
+        }
+        if (!detail.pack?.clientFileId.isNullOrBlank()) {
+            Spacer(Modifier.height(10.dp))
+            PackContentsBlock(detail, onContents)
         }
         Spacer(Modifier.height(10.dp))
         MTextButton(
@@ -604,3 +610,30 @@ private fun purchaseLine(purchase: Purchase): String {
 }
 
 private fun percentText(share: Float?): String? = share?.let { "${(it * 100).toInt()}%" }
+
+/** «Состав» (desktop PackContents): what the pack brings, read from its archive before the download. */
+@Composable
+private fun PackContentsBlock(detail: MillidaDetail, onContents: () -> Unit) {
+    val colors = millida
+    val contents = detail.contents
+    when {
+        detail.contentsLoading -> MBusyCard(label = tr("Состав"), progress = null)
+        contents == null -> Row(verticalAlignment = Alignment.CenterVertically) {
+            MSecondaryButton(tr("Состав"), onClick = onContents, icon = MIcons.box, size = MButtonSize.Small)
+            if (detail.contentsFailed) {
+                Spacer(Modifier.width(8.dp))
+                MTextButton(text = tr("Повторить"), onClick = onContents)
+            }
+        }
+        else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(tr("Состав"), style = MillidaType.rowTitle, color = colors.fg)
+            listOf(tr("Моды") to contents.mods, tr("Ресурспаки") to contents.resourcepacks, tr("Шейдеры") to contents.shaderpacks)
+                .filter { it.second.isNotEmpty() }
+                .forEach { (head, names) ->
+                    Text("$head · ${names.size}", style = MillidaType.small.copy(fontWeight = FontWeight.Bold), color = colors.fgMuted)
+                    Text(names.joinToString(", ") { it.substringBeforeLast('.') }, style = MillidaType.small, color = colors.fgSubtle)
+                }
+            if (contents.bundled > 0) Text(tr("Файлов в архиве: {n}", contents.bundled), style = MillidaType.small, color = colors.fgFaint)
+        }
+    }
+}

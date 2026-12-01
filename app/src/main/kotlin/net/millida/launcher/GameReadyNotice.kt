@@ -19,9 +19,6 @@ class GameReadyNotice(private val context: Context) {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         prepareChannel()
-        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            ?.let { PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
         val server = held.serverName.ifBlank { held.serverAddress }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(net.millida.launcher.runtime.R.drawable.ic_stat_millida)
@@ -32,15 +29,35 @@ class GameReadyNotice(private val context: Context) {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setTimeoutAfter(HeldStart.KEEP_MS)
-            .setContentIntent(open)
+            .setContentIntent(openLauncher())
             .build()
         // Permission can be taken away between the check and the post; the start still waits for the player.
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
+    /** A build installed while another app was on screen: without this line the player learns of it only on coming back. */
+    @SuppressLint("MissingPermission")
+    fun showBuild(buildName: String) {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return
+        prepareChannel()
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(net.millida.launcher.runtime.R.drawable.ic_stat_millida)
+            .setContentTitle(tr("Сборка «{name}» готова", buildName))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openLauncher())
+            .build()
+        runCatching { manager.notify(BUILD_NOTIFICATION_ID, notification) }
+    }
+
     fun clear() {
         runCatching { NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID) }
     }
+
+    private fun openLauncher(): PendingIntent? = context.packageManager.getLaunchIntentForPackage(context.packageName)
+        ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        ?.let { PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
 
     private fun prepareChannel() {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -52,5 +69,6 @@ class GameReadyNotice(private val context: Context) {
     private companion object {
         const val CHANNEL_ID = "millida-game-ready"
         const val NOTIFICATION_ID = 4512
+        const val BUILD_NOTIFICATION_ID = 4513
     }
 }

@@ -120,4 +120,4 @@ scripts/     генератор обратных вызовов, сборка м
 - GPL-3.0 даёт право на форк, но бренд, ключи и наши сервисы под неё не подпадают — см. [TRADEMARK.ru.md](TRADEMARK.ru.md).
 </details>
 
-<sub>Millida Launcher не связан с Mojang AB и Microsoft. Minecraft — товарный знак Mojang AB. Android — товарный знак Google LLC.</sub>
+<sub>Не является официальным продуктом Minecraft. Не одобрено Mojang или Microsoft и не связано с ними. Minecraft — товарный знак Mojang Synergies AB / Microsoft; все права на игру принадлежат их владельцам. NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Android — товарный знак Google LLC.</sub>

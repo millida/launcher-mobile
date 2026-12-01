@@ -52,6 +52,17 @@ class HostingClient(
             .map { it.toServerState() }
     }
 
+    /** Servers a friend invited the player to by Millida nickname (desktop FriendServers.tsx). */
+    suspend fun playedServers(): List<PlayedServer> = guard(tr("Не удалось получить список серверов")) {
+        auth.authorizedElement("/hosting/played-servers", "GET", null).asArray("servers", "items").mapNotNull(PlayedServer::of)
+    }
+
+    /** Leaves the server's team: it disappears from the launcher and only the owner can bring it back. */
+    suspend fun leavePlayed(serverId: String) = guard(tr("Не получилось — попробуй ещё раз")) {
+        auth.authorizedElement("/hosting/played-servers/" + HostingPaths.serverId(serverId), "DELETE", null)
+        Unit
+    }
+
     suspend fun details(serverId: String): HostingDetails {
         val id = HostingPaths.serverId(serverId)
         return guard(tr("Не удалось открыть сервер")) {

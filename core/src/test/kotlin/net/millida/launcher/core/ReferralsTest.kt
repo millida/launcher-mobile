@@ -9,12 +9,19 @@ import net.millida.launcher.core.friends.InviteTier
 import net.millida.launcher.core.friends.InviteWait
 import net.millida.launcher.core.friends.InvitedFriend
 import net.millida.launcher.core.friends.Referrals
+import net.millida.launcher.core.friends.InviteSeason
+import net.millida.launcher.core.friends.InviteSeasonState
 import net.millida.launcher.core.friends.ReferralsClient
+import net.millida.launcher.core.rubies.RubyItem
+import kotlinx.serialization.json.jsonObject
+import java.time.Instant
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -161,5 +168,56 @@ class ReferralsTest {
         assertEquals("1 день PLUS", Referrals.tierRewardText(InviteTier(1, 1, null, null, false, false)))
         assertEquals("2 друга", Referrals.friendsText(2))
         assertEquals("11 друзей", Referrals.friendsText(11))
+    }
+}
+
+/** Посох Деда Мороза (акция месяца, раздел 7 договора): разбор поля `season` и когда карточка видна. */
+class ReferralsSeasonTest {
+
+    private fun overview(season: String?): kotlinx.serialization.json.JsonObject {
+        val base = """{"code":"ABC123","link":"https://millida.net/join","qualified":0,"pending":0,"perFriendPlusDays":3,
+            "rules":{"playSeconds":3600},"tiers":[],"friends":[],"canApply":false}"""
+        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(base).jsonObject
+        if (season == null) return parsed
+        return kotlinx.serialization.json.JsonObject(parsed + ("season" to kotlinx.serialization.json.Json.parseToJsonElement(season)))
+    }
+
+    @Test
+    fun `нет поля season — нет карточки`() {
+        assertNull(Referrals.read(overview(null)).season)
+    }
+
+    @Test
+    fun `посох в пути разбирается с вещью и сроком`() {
+        val season = Referrals.read(
+            overview(
+                """{"item":{"code":"STAFF","name":"Посох Деда Мороза","slot":"HAND","rarity":"EPIC","preview":"https://cdn.example/staff.png"},
+                   "endsAt":"2027-01-01T00:00:00Z","state":"waiting"}""",
+            ),
+        ).season!!
+        assertEquals("Посох Деда Мороза", season.item.name)
+        assertEquals("https://cdn.example/staff.png", season.item.preview)
+        assertEquals(InviteSeasonState.WAITING, season.state)
+        assertEquals("2027-01-01T00:00:00Z", season.endsAt)
+    }
+
+    @Test
+    fun `неизвестное состояние — ничего не выдано, без вещи — нет карточки`() {
+        val season = Referrals.read(overview("""{"item":{"code":"STAFF","name":"Посох"},"endsAt":"x","state":"maybe"}""")).season!!
+        assertEquals(InviteSeasonState.NONE, season.state)
+        assertNull(Referrals.read(overview("""{"item":{"name":"без кода"},"endsAt":"x","state":"none"}""")).season)
+    }
+
+    @Test
+    fun `карточка до конца приёма, а потом только пока вещь в пути или выдана`() {
+        val end = "2026-12-31T21:00:00Z"
+        val before = Instant.parse("2026-12-30T00:00:00Z").toEpochMilli()
+        val after = Instant.parse("2027-01-05T00:00:00Z").toEpochMilli()
+        val none = InviteSeason(RubyItem(code = "STAFF", name = "Посох"), end, InviteSeasonState.NONE)
+        assertTrue(Referrals.seasonVisible(none, before))
+        assertFalse(Referrals.seasonVisible(none, after))
+        assertTrue(Referrals.seasonVisible(none.copy(state = InviteSeasonState.WAITING), after))
+        assertTrue(Referrals.seasonVisible(none.copy(state = InviteSeasonState.GRANTED), after))
+        assertFalse(Referrals.seasonVisible(null, before))
     }
 }

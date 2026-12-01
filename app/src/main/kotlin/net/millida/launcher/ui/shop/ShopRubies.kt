@@ -39,8 +39,10 @@ import net.millida.launcher.core.i18n.tr
 import net.millida.launcher.core.i18n.trPlural
 import net.millida.launcher.core.rubies.MonthOffer
 import net.millida.launcher.core.rubies.PlusStatus
+import net.millida.launcher.core.rubies.PlusTerm
 import net.millida.launcher.core.rubies.RubyPack
 import net.millida.launcher.ui.MButtonSize
+import net.millida.launcher.ui.MChip
 import net.millida.launcher.ui.MDayClock
 import net.millida.launcher.ui.MIcon
 import net.millida.launcher.ui.MIcons
@@ -48,6 +50,7 @@ import net.millida.launcher.ui.MPlusMark
 import net.millida.launcher.ui.MPrimaryButton
 import net.millida.launcher.ui.MSecondaryButton
 import net.millida.launcher.ui.MSkeleton
+import net.millida.launcher.ui.MTextButton
 import net.millida.launcher.ui.MillidaCut
 import net.millida.launcher.ui.MillidaPixel
 import net.millida.launcher.ui.MillidaType
@@ -538,6 +541,8 @@ internal fun MonthOfferCard(
             contentAlignment = Alignment.Center,
         ) {
             ShopAsset(MONTH_ART, 104.dp)
+            // December: the offer carries an item over the vault picture (contract 24.11, section 5).
+            offer.item?.let { item -> ItemArt(item, Modifier.align(Alignment.BottomEnd), side = 56.dp) }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -555,7 +560,13 @@ internal fun MonthOfferCard(
                 Spacer(Modifier.width(6.dp))
                 MIcon(MIcons.ruby, size = 30.dp)
             }
-            Text(offer.title, style = MillidaType.small, color = colors.fgSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                offer.item?.let { tr("{title} + {item}", offer.title, it.name) } ?: offer.title,
+                style = MillidaType.small,
+                color = colors.fgSubtle,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (was > offer.kopecks) {
                     Text(
@@ -574,7 +585,18 @@ internal fun MonthOfferCard(
 
 /** The two tiers side by side in the purchase window: PLUS gives the rewards day by day, Diamond all at once. */
 @Composable
-internal fun PlanCard(tier: PlusTier, price: String, waiting: Boolean, busy: Boolean, onBuy: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PlanCard(
+    tier: PlusTier,
+    price: String,
+    waiting: Boolean,
+    busy: Boolean,
+    onBuy: () -> Unit,
+    modifier: Modifier = Modifier,
+    terms: List<PlusTerm> = emptyList(),
+    months: Int = 1,
+    onTerm: (Int) -> Unit = {},
+    onStripe: (() -> Unit)? = null,
+) {
     val colors = millida
     val diamond = tier == PlusTier.DIAMOND
     val tone = if (diamond) Rarity.RARE.color else Rarity.LEGENDARY.color
@@ -589,7 +611,7 @@ internal fun PlanCard(tier: PlusTier, price: String, waiting: Boolean, busy: Boo
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MIcon(MIcons.zap, size = 14.dp, color = tone)
                 Spacer(Modifier.width(4.dp))
-                Text(tr("сразу всё"), style = MillidaType.small.copy(fontWeight = FontWeight.Black), color = tone)
+                Text(tr("без ожидания"), style = MillidaType.small.copy(fontWeight = FontWeight.Black), color = tone)
             }
         }
         MPlusMark(tier = tier, height = if (diamond) 30.dp else 40.dp, shine = true)
@@ -600,7 +622,7 @@ internal fun PlanCard(tier: PlusTier, price: String, waiting: Boolean, busy: Boo
             textAlign = TextAlign.Center,
         )
         Text(
-            if (diamond) tr("+ сразу всё") else tr("награды по дням, 28 дней"),
+            if (diamond) "+ " + tr("без ожидания") else tr("награды по дням, 28 дней"),
             style = MillidaType.small.copy(fontWeight = FontWeight.Bold),
             color = if (diamond) tone else colors.fgSubtle,
         )
@@ -609,10 +631,42 @@ internal fun PlanCard(tier: PlusTier, price: String, waiting: Boolean, busy: Boo
             price.isEmpty() -> if (diamond) "Diamond" else "PLUS"
             else -> (if (diamond) "Diamond " else "PLUS ") + price
         }
+        if (terms.isNotEmpty()) PlusTermRow(terms, months, onTerm)
         if (diamond) {
             MSecondaryButton(label, onClick = onBuy, modifier = Modifier.fillMaxWidth(), icon = MIcons.zap, loading = busy)
         } else {
             MPrimaryButton(label, onClick = onBuy, modifier = Modifier.fillMaxWidth(), icon = MIcons.crown, loading = busy)
         }
+        if (onStripe != null) MTextButton(tr("Зарубежной картой"), onClick = onStripe, enabled = !busy)
     }
 }
+
+/** 1 / 3 / 12 months (desktop `PlusTerms.tsx`): a term not open yet says from when, a cheaper one its discount. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlusTermRow(terms: List<PlusTerm>, months: Int, onTerm: (Int) -> Unit) {
+    val picked = terms.firstOrNull { it.months == months && it.available }?.months ?: 1
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (term in terms) {
+            val word = trPlural(term.months.toLong(), tr("месяц"), tr("месяца"), tr("месяцев"))
+            val note = when {
+                !term.available -> parseInstant(term.availableFrom)?.let { tr("с {date}", TERM_DATE.format(it)) }.orEmpty()
+                term.discountPct > 0 -> "−${term.discountPct}%"
+                else -> ""
+            }
+            MChip(
+                "${term.months} $word" + if (note.isNotEmpty()) " · $note" else "",
+                selected = term.months == picked,
+                onClick = { onTerm(term.months) },
+                enabled = term.available,
+            )
+        }
+    }
+}
+
+private val TERM_DATE: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy").withZone(java.time.ZoneId.of("Europe/Moscow"))
+
+/** The price on the plan button: the picked term's when it can be bought, the monthly one otherwise. */
+internal fun plusTermPriceText(plus: PlusStatus?, tier: PlusTier, months: Int): String =
+    plus?.chosenTerm(tier.name, months)?.let { rubles(it.priceKopecks) } ?: plusPriceText(plus, tier)

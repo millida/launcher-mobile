@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,6 +55,7 @@ import net.millida.launcher.inviteKey
 import net.millida.launcher.requestKey
 import net.millida.launcher.threadKey
 import net.millida.launcher.ui.social.DialogRow
+import net.millida.launcher.ui.social.PartyCard
 import net.millida.launcher.ui.social.PersonCard
 import net.millida.launcher.ui.social.SocialCaption
 import net.millida.launcher.ui.social.avatarFor
@@ -122,6 +124,7 @@ fun FriendsScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
     LaunchedEffect(state.millidaSignedIn) {
         if (state.millidaSignedIn) {
             model.loadFriends()
+            model.loadPrivacy()
             model.social.loadBlocked()
             model.social.loadMyServers()
         }
@@ -195,6 +198,16 @@ fun FriendsScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
         subtitle = subtitle,
         onBack = { model.back() },
         actions = {
+            val privacy = state.privacy
+            if (state.millidaSignedIn && privacy != null) {
+                val invisible = !privacy.showActivity
+                MChip(
+                    if (invisible) tr("Невидимка") else tr("В сети"),
+                    selected = invisible,
+                    onClick = { model.setInvisible(!invisible) },
+                    icon = MIcons.eye,
+                )
+            }
             if (wide && state.millidaSignedIn && social.tab == FriendsTab.FRIENDS) {
                 searchField(Modifier.width(WIDE_SEARCH_WIDTH))
             }
@@ -222,6 +235,10 @@ fun FriendsScreen(state: UiState, model: LauncherViewModel, modifier: Modifier =
                     }
                 },
             )
+        }
+
+        if (social.tab == FriendsTab.FRIENDS) {
+            item(key = "party") { PartyCard(model, state.friends, Modifier.animateItem()) }
         }
 
         failure?.let { message ->
@@ -749,3 +766,8 @@ private fun PlayTogetherCard(onCreate: () -> Unit, modifier: Modifier = Modifier
         MPrimaryButton(tr("Создать сервер"), onClick = onCreate, icon = MIcons.server, size = MButtonSize.Small)
     }
 }
+
+/**
+ * «Пати» (desktop PartyPanel, without voice and rooms): gather, call online
+ * friends, share the code; the leader's server join calls the others along.
+ */

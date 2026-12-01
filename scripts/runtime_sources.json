@@ -165,10 +165,6 @@
       "url": "https://raw.githubusercontent.com/LWJGL/lwjgl3/32593afe25e2f1394c3425673f1b71a0122f5cd4/modules/lwjgl/xxhash/xxhash_license.txt",
       "sha256": "86ec6953794503942b70fcd4f35b565d44f63f703b7037ce44dad965c4aaae91"
     },
-    "mobileglues-2.0.0.apk": {
-      "url": "https://github.com/MobileGL-Dev/MobileGlues-release/releases/download/V2.0.0/MobileGlues_2.0.0.apk",
-      "sha256": "a7e1eb29731fdece7ab3af7fb00692b856f1808a7544436e7b3eb6c08355581a"
-    },
     "mobileglues-LICENSE": {
       "url": "https://raw.githubusercontent.com/MobileGL-Dev/MobileGlues/f56af31d3e490d95808b3adc4ace20234249a37a/LICENSE",
       "sha256": "35a20d16c9f153b1603bb46228d58344450606bbe7ce4f181bbf0a45aadc2ae7"
@@ -183,6 +179,11 @@
     }
   },
   "builds": {
+    "mobileglues": {
+      "repo": "https://github.com/MobileGL-Dev/MobileGlues.git",
+      "commit": "f56af31d3e490d95808b3adc4ace20234249a37a",
+      "version": "2.0.0"
+    },
     "sdl3": {
       "sdl": {
         "repo": "https://github.com/libsdl-org/SDL.git",
@@ -346,14 +347,14 @@
         "libopenal: OpenAL Soft, LGPL-2.0-or-later (https://github.com/kcat/openal-soft).",
         "liblwjgl*: LWJGL 3.3.6, BSD-3-Clause. libEGL_angle/libGLESv2_angle: ANGLE, BSD-3-Clause. libEGL_mesa, libglapi, libzink_dri: Mesa, MIT.",
         "libshaderc, libspirv-cross-c-shared, libfreetype, libjnidispatch, libbytehook, libc++_shared, libcutils: their upstream licenses (Apache-2.0, FreeType/GPL-2.0, Apache-2.0/LGPL-2.1, MIT, Apache-2.0 with LLVM exception, Apache-2.0).",
-        "libmobileglues.so: MobileGlues 2.0.0, LGPL-2.1-only (licenses/mobileglues-LICENSE), unmodified binary from lib/{abi} of MobileGlues_2.0.0.apk: https://github.com/MobileGL-Dev/MobileGlues-release/releases/tag/V2.0.0",
-        "MobileGlues source of this binary: https://github.com/MobileGL-Dev/MobileGlues/tree/f56af31d3e490d95808b3adc4ace20234249a37a. It is a separate shared library loaded at run time and can be replaced by a build of that source.",
+        "libmobileglues.so: MobileGlues 2.0.0, LGPL-2.1-only (licenses/mobileglues-LICENSE), built by the runtime workflow of this repository with the Android NDK from the source below with the changes in scripts/mobileglues/*.patch (scripts/build_mobileglues.py).",
+        "MobileGlues source of this binary: https://github.com/MobileGL-Dev/MobileGlues/tree/f56af31d3e490d95808b3adc4ace20234249a37a. It is a separate shared library loaded at run time and can be replaced by a build of that source with or without those changes.",
         "libmobileglues.so links statically glslang (BSD-3-Clause and others), SPIRV-Cross (Apache-2.0), cJSON (MIT), FidelityFX FSR 1 (MIT) and xxHash (BSD-2-Clause)."
       ],
       "addFiles": [
         {
-          "download": "mobileglues-2.0.0.apk",
-          "member": "lib/{abi}/libmobileglues.so",
+          "fromBuild": "mobileglues",
+          "path": "{abi}/libmobileglues.so",
           "as": "libmobileglues.so"
         }
       ],
